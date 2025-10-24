@@ -1,0 +1,54 @@
+RobloxProject_HouseFlipper Zip File Manifest
+│
+├── ServerScriptService/
+│   ├── PlayerData[ModuleScript].txt
+│   ├── Config[ModuleScript].txt
+│   ├── AdminLoader[Script].txt
+│   ├── BootJobs.server[Script].txt
+│   ├── Bootstrap.server[Script].txt
+│   ├── InitCollisionGroups[Script].txt
+│   └── Services/
+│       └── Jobs/
+│           ├── JobService[ModuleScript].txt
+│           ├── JobProgress[ModuleScript].txt
+│           ├── PermissionService[ModuleScript].txt
+│           ├── SessionManager[ModuleScript].txt
+│           └── Modules/
+│               ├── JobLifecycle[ModuleScript].txt
+│               ├── JobPlacement[ModuleScript].txt
+│               └── JobTasks[ModuleScript].txt
+│
+├── ReplicatedStorage/
+│   ├── Config[ModuleScript].txt
+│   ├── Remotes/
+│   │   ├── StartJob[RemoteEvent].txt
+│   │   ├── FinishJob[RemoteEvent].txt
+│   │   ├── CancelJob[RemoteEvent].txt
+│   │   ├── JobProgress[RemoteEvent].txt
+│   │   └── ClientData[RemoteEvent].txt
+│   ├── TabletOS/
+│   │   ├── UI/
+│   │   │   └── JobTracker[ModuleScript].txt
+│   │   └── Apps/
+│   │       ├── Jobs[ModuleScript].txt
+│   │       ├── Skills[ModuleScript].txt
+│   │       ├── Stats[ModuleScript].txt
+│   │       ├── Settings[ModuleScript].txt
+│   │       ├── Mail[ModuleScript].txt
+│   │       └── Achievements[ModuleScript].txt
+│
+├── StarterPlayerScripts/
+│   ├── TabletOS[LocalScript].txt
+│   ├── AdminMessageHandler[LocalScript].txt
+│   ├── JobInteractions[LocalScript].txt
+│   └── ZoneDetector[LocalScript].txt
+│
+├── StarterPack/
+│   ├── BroomTool/BroomScript[LocalScript].txt
+│   ├── PaintTool/PaintScript[LocalScript].txt
+│   └── TrashTool/TrashTool[LocalScript].txt
+│
+└── Workspace/
+    ├── JobZones/
+    └── ServerStorage/
+        └── JobMaps/

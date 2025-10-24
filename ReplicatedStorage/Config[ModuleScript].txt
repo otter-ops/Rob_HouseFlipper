@@ -1,0 +1,156 @@
+-- Config.lua (patched with Achievements)
+local Config = {}
+
+----------------------------------------------------------------
+-- ECONOMY
+----------------------------------------------------------------
+Config.Economy = {
+	JobFinishBonus100 = 125,
+	JobFinishThreshold = 0.90,
+	XPPerDirt = 2,
+	XPJobComplete = 50,
+	XPPerTrash = 3,
+	XPPerTrashDump = 0,
+	MaxCleanDistance = 10,
+}
+
+----------------------------------------------------------------
+-- JOBS
+----------------------------------------------------------------
+Config.Jobs = {
+	{
+		Name = "Starter Clean-up", MapName = "SmallHouse_A", BaseReward = 400,
+		DifficultyMult = 1.0, MinLevel = 1,
+		AllowedTasks = {"Cleaning","Painting"}, JobType = "Basic",
+		Description = "Mrs. Smith’s tenants left the place a mess. She needs you to mop and repaint before new renters arrive."
+	},
+	{
+		Name = "Two-Bed Tidy", MapName = "TwoBed_A", BaseReward = 900,
+		DifficultyMult = 1.5, MinLevel = 3,
+		AllowedTasks = {"Cleaning","Painting","Plastering"}, JobType = "Basic",
+		Description = "A landlord preparing to sell wants this two-bed tidied up with fresh paint and plaster repairs."
+	},
+}
+
+----------------------------------------------------------------
+-- SKILL TREE (Updated for V1.3.5)
+----------------------------------------------------------------
+Config.SkillTree = {
+	["Cleaning"] = {
+		Icon = "rbxassetid://123456789",
+
+		-- Branch 0: Cleaning Efficiency
+		{Id="clean1", Name="Basic Cleaning", Cost=0, Tier=0, Row=0,
+			BranchName="Cleaning Efficiency",
+			BranchDesc="Improve your ability to clean faster and more thoroughly."},
+		{Id="clean2", Name="Advanced Cleaning", Cost=0, Tier=1, Row=0, Parent="clean1"},
+		{Id="clean3", Name="Master Cleaner", Cost=0, Tier=2, Row=0, Parent="clean2"},
+	},
+
+	["Handyman"] = {
+		Icon = "rbxassetid://987654321",
+
+		-- Branch 0: Plumbing Skills
+		{Id="plumb1", Name="Basic Plumbing", Cost=0, Tier=0, Row=0,
+			BranchName="Plumbing Skills",
+			BranchDesc="Learn to fix and install basic plumbing systems."},
+		{Id="plumb2", Name="Advanced Plumbing", Cost=0, Tier=1, Row=0, Parent="plumb1"},
+		{Id="plumb3", Name="Pipe Specialist", Cost=0, Tier=2, Row=0, Parent="plumb2"},
+		{Id="plumb4", Name="Master Plumber", Cost=0, Tier=3, Row=0, Parent="plumb3"},
+	},
+
+	["Plastering"] = {
+		Icon = "rbxassetid://987654321",
+
+		-- Branch 0: Wall Repair
+		{Id="plaster1", Name="Basic Plastering", Cost=0, Tier=0, Row=0,
+			BranchName="Wall Repair",
+			BranchDesc="Learn how to patch and plaster damaged walls."},
+		{Id="plaster2", Name="Advanced Plastering", Cost=0, Tier=1, Row=0, Parent="plaster1"},
+		{Id="plaster3", Name="Master of the Trowel", Cost=0, Tier=2, Row=0, Parent="plaster2"},
+		{Id="plaster4", Name="Plastering Specialist", Cost=0, Tier=3, Row=0, Parent="plaster3"},
+	},
+
+	["Painting"] = {
+		Icon = "rbxassetid://987654321",
+
+		-- Branch 0: Paint Usage Efficiency
+		{Id="paint1", Name="No Paint Loss", Cost=0, Tier=1, Row=0,
+			BranchName="Paint Usage Efficiency",
+			BranchDesc="Reduce paint waste and improve coverage efficiency."},
+		{Id="paint2", Name="20% Less Paint Usage", Cost=0, Tier=2, Row=0, Parent="paint1"},
+		{Id="paint3", Name="40% Less Paint Usage", Cost=0, Tier=3, Row=0, Parent="paint2"},
+
+		-- Branch 1.5: Multi-Wall Painting
+		{Id="paintM1", Name="Paint 2 Walls", Cost=0, Tier=1, Row=1.5,
+			BranchName="Multi-Wall Painting",
+			BranchDesc="Paint multiple walls at once for faster job completion."},
+		{Id="paintM2", Name="Paint 3 Walls", Cost=0, Tier=2, Row=1.5, Parent="paintM1"},
+		{Id="paintM3", Name="Paint 4 Walls", Cost=0, Tier=3, Row=1.5, Parent="paintM2"},
+
+		-- Branch -1.5: Painting Speed
+		{Id="paintF1", Name="Paint 25% Faster", Cost=0, Tier=1, Row=-1.5,
+			BranchName="Painting Speed",
+			BranchDesc="Increase your painting speed for faster results."},
+		{Id="paintF2", Name="Paint 50% Faster", Cost=0, Tier=2, Row=-1.5, Parent="paintF1"},
+		{Id="paintF3", Name="Paint 75% Faster", Cost=0, Tier=3, Row=-1.5, Parent="paintF2"},
+	},
+
+	["Demolition"] = {
+		Icon = "rbxassetid://987654321",
+
+		-- Branch 0: Demolition Strength
+		{Id="demo1", Name="Basic Demolition", Cost=0, Tier=0, Row=0,
+			BranchName="Demolition Strength",
+			BranchDesc="Start breaking walls and structures efficiently."},
+		{Id="demo2", Name="Advanced Demolition", Cost=0, Tier=1, Row=0, Parent="demo1"},
+		{Id="demo3", Name="Demolition Expert", Cost=0, Tier=2, Row=0, Parent="demo2"},
+		{Id="demo4", Name="Master Demolisher", Cost=0, Tier=3, Row=0, Parent="demo3"},
+	},
+
+	["Building"] = {
+		Icon = "rbxassetid://987654321",
+
+		-- Branch 0: Construction Basics
+		{Id="building1", Name="Basic Construction", Cost=0, Tier=0, Row=0,
+			BranchName="Construction Basics",
+			BranchDesc="Learn to build and assemble structures efficiently."},
+		{Id="building2", Name="Advanced Construction", Cost=0, Tier=1, Row=0, Parent="building1"},
+		{Id="building3", Name="Structural Expert", Cost=0, Tier=2, Row=0, Parent="building2"},
+		{Id="building4", Name="Master Builder", Cost=0, Tier=3, Row=0, Parent="building3"},
+	},
+
+	["Negotiation"] = {
+		Icon = "rbxassetid://987654321",
+
+		-- Branch 0: Sales Negotiation
+		{Id="negotiate1", Name="Basic Negotiation", Cost=0, Tier=0, Row=0,
+			BranchName="Sales Negotiation",
+			BranchDesc="Improve deals and increase profit margins."},
+		{Id="negotiate2", Name="Intermediate Negotiation", Cost=0, Tier=1, Row=0, Parent="negotiate1"},
+		{Id="negotiate3", Name="Advanced Negotiation", Cost=0, Tier=2, Row=0, Parent="negotiate2"},
+		{Id="negotiate4", Name="Master Negotiator", Cost=0, Tier=3, Row=0, Parent="negotiate3"},
+	},
+}
+
+
+----------------------------------------------------------------
+-- ACHIEVEMENTS
+----------------------------------------------------------------
+Config.Achievements = {
+	["General"] = {
+		{Name="Welcome!", Desc="Launch the tablet for the first time.", Type="TabletOpened", Goal=1}, -- custom trigger
+		{Name="Getting Started", Desc="Complete your first job.", Type="JobsCompleted", Goal=1},
+	},
+	["Jobs"] = {
+		{Name="Job Novice", Desc="Finish 5 jobs.", Type="JobsCompleted", Goal=5},
+		{Name="Job Veteran", Desc="Finish 25 jobs.", Type="JobsCompleted", Goal=25},
+		{Name="Perfectionist", Desc="Finish a job with 100% completion.", Type="PerfectJobs", Goal=1}, -- custom stat
+	},
+	["Skills"] = {
+		{Name="First Upgrade", Desc="Unlock a skill node.", Type="SkillsUnlocked", Goal=1},
+		{Name="Tree Climber", Desc="Reach Tier 3 in any skill tree.", Type="Tier3Unlocked", Goal=1},
+	},
+}
+
+return Config

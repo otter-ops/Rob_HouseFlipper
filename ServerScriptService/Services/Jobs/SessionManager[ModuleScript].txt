@@ -1,0 +1,70 @@
+-- SessionManager V1.0.0
+-- Tracks each player's active context (Job / House / Free)
+
+local Players = game:GetService("Players")
+
+local SessionManager = {}
+local _sessions = {}  -- [userId] = { Mode="Free"|"Job"|"House", ActiveJob=nil, ActiveHouse=nil, Zone=nil }
+
+local function _ensure(plr)
+	local s = _sessions[plr.UserId]
+	if not s then
+		s = { Mode = "Free", ActiveJob = nil, ActiveHouse = nil, Zone = nil }
+		_sessions[plr.UserId] = s
+	end
+	return s
+end
+
+function SessionManager.SetJob(plr, jobId, zone)
+	local s = _ensure(plr)
+	s.Mode = "Job"
+	s.ActiveJob = jobId
+	s.ActiveHouse = nil
+	s.Zone = zone
+	return s
+end
+
+function SessionManager.SetHouse(plr, houseId)
+	local s = _ensure(plr)
+	s.Mode = "House"
+	s.ActiveHouse = houseId
+	s.ActiveJob = nil
+	s.Zone = nil
+	return s
+end
+
+function SessionManager.SetFree(plr)
+	local s = _ensure(plr)
+	s.Mode = "Free"
+	s.ActiveJob = nil
+	s.ActiveHouse = nil
+	s.Zone = nil
+	return s
+end
+
+function SessionManager.SetZone(plr, zone)
+	local s = _ensure(plr)
+	s.Zone = zone
+	return s
+end
+
+function SessionManager.Get(plr)
+	return _sessions[plr.UserId] or _ensure(plr)
+end
+
+function SessionManager.IsInJob(plr)
+	local s = _sessions[plr.UserId]
+	return s and s.Mode == "Job", (s and s.ActiveJob) or nil
+end
+
+function SessionManager.IsInHouse(plr)
+	local s = _sessions[plr.UserId]
+	return s and s.Mode == "House", (s and s.ActiveHouse) or nil
+end
+
+-- Cleanup
+Players.PlayerRemoving:Connect(function(plr)
+	_sessions[plr.UserId] = nil
+end)
+
+return SessionManager

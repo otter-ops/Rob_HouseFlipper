@@ -1,0 +1,374 @@
+-- JobPlacement.lua
+-- Jobs V2.0.0 (Modular)
+-- Zones + map placement + target discovery/tagging + cleanup
+
+local JobPlacement = {}
+
+-- Injected services/modules
+local Config, JobProgress, SessionManager, PermissionService, ServerStorage, JobProgressEvent
+local JobZones
+
+----------------------------------------------------------------
+-- INIT
+----------------------------------------------------------------
+function JobPlacement:Init(services)
+	Config            = services.Config
+	JobProgress       = services.JobProgress
+	SessionManager    = services.SessionManager
+	PermissionService = services.PermissionService
+	ServerStorage     = services.ServerStorage
+	JobProgressEvent  = services.JobProgressEvent
+
+	JobZones = workspace:WaitForChild("JobZones")
+	print("[JobPlacement] Ready.")
+end
+
+----------------------------------------------------------------
+-- MAP CREATION / PLACEMENT
+----------------------------------------------------------------
+function JobPlacement:CreateMap(mapName: string): Model?
+	if not ServerStorage or not mapName then return nil end
+	local src = ServerStorage:FindFirstChild("JobMaps")
+	src = src and src:FindFirstChild(mapName)
+	if not src then return nil end
+
+	local mapClone = src:Clone()
+	mapClone.Name = ("Job_%s_%d"):format(mapName, math.random(1000,9999))
+	mapClone.Parent = workspace
+	return mapClone
+end
+
+function JobPlacement:PlaceMapAtZone(mapClone: Model, zone: BasePart): boolean
+	if not (mapClone and zone) then return false end
+	local size = mapClone:GetExtentsSize()
+	local maxSize = zone:GetAttribute("MaxSize")
+	if maxSize and (size.X>maxSize.X or size.Z>maxSize.Z) then
+		warn(("Map '%s' too large for zone '%s'"):format(mapClone.Name, zone.Name))
+		return false
+	end
+
+	local pivot = mapClone:GetPivot()
+	local zoneTop = zone.CFrame.Position + Vector3.new(0, zone.Size.Y/2, 0)
+	local offset = Vector3.new(0, size.Y/2 + (zone:GetAttribute("HeightOffset") or 0), 0)
+	local targetCFrame = CFrame.new(zoneTop) * zone.CFrame.Rotation
+
+	mapClone:PivotTo(targetCFrame * (pivot - pivot.Position + offset))
+	return true
+end
+
+function JobPlacement:GetFreeZone(mapClone: Model, jobTypes: string?): BasePart?
+	if not JobZones then return nil end
+	local size = mapClone:GetExtentsSize()
+
+	-- parse allowed types
+	local typeSet = {}
+	for _,jt in ipairs(string.split(jobTypes or "all",",")) do
+		typeSet[string.lower(jt:match("^%s*(.-)%s*$"))] = true
+	end
+
+	local bestZone, unlimitedZone = nil, nil
+	local bestArea = math.huge
+
+	for _,zone in ipairs(JobZones:GetChildren()) do
+		if not zone:GetAttribute("Occupied") then
+			local zt = zone:GetAttribute("JobType")
+			local match = false
+			if not zt or string.lower(zt)=="all" then
+				match = true
+			else
+				for _,t in ipairs(string.split(zt,",")) do
+					t = string.lower(t:match("^%s*(.-)%s*$"))
+					if typeSet[t] or t=="all" then match = true break end
+				end
+			end
+
+			if match then
+				local maxSize = zone:GetAttribute("MaxSize")
+				if maxSize then
+					if size.X<=maxSize.X and size.Z<=maxSize.Z then
+						local area = maxSize.X*maxSize.Z
+						if area < bestArea then bestArea, bestZone = area, zone end
+					end
+				else
+					unlimitedZone = unlimitedZone or zone
+				end
+			end
+		end
+	end
+
+	local chosen = bestZone or unlimitedZone
+	if chosen then chosen:SetAttribute("Occupied", true) end
+	return chosen
+end
+
+----------------------------------------------------------------
+-- TARGET DISCOVERY / TAGGING
+----------------------------------------------------------------
+function JobPlacement:CollectTargets(mapModel: Model): {Instance}
+	local targets = {}
+	local rooms = mapModel:FindFirstChild("Rooms")
+	for _,room in ipairs((rooms and rooms:GetChildren()) or {}) do
+		-- 🟤 Dirt
+		local dirt = room:FindFirstChild("DirtSpots")
+		if dirt then
+			for _,spot in ipairs(dirt:GetChildren()) do
+				if spot:IsA("BasePart") or spot:IsA("Model") then
+					table.insert(targets, spot)
+				end
+			end
+		end
+
+		-- 🟠 Trash
+		local trash = room:FindFirstChild("TrashSpots")
+		if trash then
+			for _,spot in ipairs(trash:GetChildren()) do
+				if spot:IsA("BasePart") or spot:IsA("Model") then
+					table.insert(targets, spot)
+				end
+			end
+		end
+
+		-- 🎨 Paint
+		local paint = room:FindFirstChild("PaintSections")
+		if paint then
+			for _,sec in ipairs(paint:GetChildren()) do
+				if sec:IsA("BasePart") or sec:IsA("Model") then
+					sec:SetAttribute("PaintedProgress", 0)
+					sec:SetAttribute("PaintProgress", 0)
+					sec:SetAttribute("Painted", false)
+					sec:SetAttribute("JobPaint", true)
+					table.insert(targets, sec)
+				end
+			end
+		end
+
+		-- 🪟 Windows
+		local windows = room:FindFirstChild("Windows")
+		if windows then
+			for _,pane in ipairs(windows:GetDescendants()) do
+				if pane:IsA("BasePart") and pane.Name == "WindowGlass" then
+					pane:SetAttribute("CleanProgress", pane:GetAttribute("CleanProgress") or 0)
+					pane:SetAttribute("IsCleanable", true)
+					table.insert(targets, pane)
+				end
+			end
+		end
+	end
+	return targets
+end
+
+----------------------------------------------------------------
+-- TAG TARGETS + WINDOW DIRT GENERATION
+----------------------------------------------------------------
+function JobPlacement:TagTargets(targets: {Instance})
+	for _,inst in ipairs(targets) do
+		if inst and inst:IsDescendantOf(workspace) then
+			local isTrash = inst.Parent and inst.Parent.Name == "TrashSpots"
+			local isWindow = inst.Parent and inst.Parent.Name == "Windows"
+
+			if isTrash then
+				inst:SetAttribute("JobTrash", true)
+			elseif isWindow then
+				inst:SetAttribute("JobWindow", true)
+			else
+				inst:SetAttribute("JobDirt", true)
+			end
+
+			inst:SetAttribute("Cleaned", false)
+
+			local list = (inst:IsA("Model") and inst:GetDescendants()) or { inst }
+			for _,p in ipairs(list) do
+				if p:IsA("BasePart") then
+					if isTrash then
+						p:SetAttribute("JobTrash", true)
+					elseif isWindow then
+						p:SetAttribute("JobWindow", true)
+					else
+						p:SetAttribute("JobDirt", true)
+					end
+
+					p:SetAttribute("Cleaned", false)
+					if p.Transparency < 0.05 then
+						p.Transparency = 0
+					end
+
+					-- ✅ Create ProximityPrompt only once
+					if isWindow and not p:FindFirstChildOfClass("ProximityPrompt") then
+						local prompt = Instance.new("ProximityPrompt")
+						prompt.ActionText = "Clean Window"
+						prompt.ObjectText = ""
+						prompt.KeyboardKeyCode = Enum.KeyCode.E
+						prompt.MaxActivationDistance = 6
+						prompt.RequiresLineOfSight = true
+						prompt.Parent = p
+					end
+
+					-- ✅ Generate dirt patches (only for windows)
+					if isWindow then
+						local dirtCount = math.random(6, 9)
+						local useDir = p.CFrame.LookVector
+						local rightVec = p.CFrame.RightVector
+						local upVec = p.CFrame.UpVector
+						local halfSize = p.Size / 2
+						local faceDepth = halfSize.Z + 0.02
+
+						for i = 1, dirtCount do
+							local localX = math.random(-80, 80) / 100
+							local localY = math.random(-80, 80) / 100
+
+							local dirt = Instance.new("Part")
+							dirt.Name = "WindowDirt"
+							dirt.Size = Vector3.new(1.2, 1.2, 0.02)
+							dirt.Anchored = true
+							dirt.CanCollide = false
+							dirt.CanTouch = false
+							dirt.CanQuery = true
+							dirt.Material = Enum.Material.Sandstone
+							dirt.Color = Color3.fromRGB(60, 50, 40)
+							dirt.Transparency = 0.25
+
+							local worldPos = p.Position
+								+ (rightVec * localX * halfSize.X)
+								+ (upVec * localY * halfSize.Y)
+								+ (useDir * faceDepth)
+
+							dirt.CFrame = CFrame.lookAt(worldPos, worldPos + useDir)
+							dirt.Parent = p
+						end
+
+						p:SetAttribute("TotalDirtCount", dirtCount)
+					end
+				end
+			end
+		end
+	end
+end
+
+
+function JobPlacement:RandomizeRooms(mapModel: Model)
+	local roomsFolder = mapModel:FindFirstChild("Rooms")
+	if not roomsFolder then return end
+
+	local rooms = roomsFolder:GetChildren()
+	if #rooms <= 1 then return end -- nothing to randomize
+
+	local toRemove, kept = {}, 0
+	for _,room in ipairs(rooms) do
+		if math.random() < 0.01 then
+			table.insert(toRemove, room)
+		else
+			kept += 1
+		end
+	end
+
+	-- ensure at least one room remains
+	if kept == 0 and #toRemove > 0 then
+		table.remove(toRemove, 1) -- keep one
+	end
+
+	for _,r in ipairs(toRemove) do
+		r.Parent = nil
+	end
+end
+
+
+----------------------------------------------------------------
+-- BUILD ROOM DATA (Sub-Task Aware • Phase 2)
+----------------------------------------------------------------
+function JobPlacement:BuildRoomData(mapModel: Model): table
+	local roomData = {}
+	local rooms = mapModel:FindFirstChild("Rooms")
+	if not rooms then return roomData end
+
+	for _, room in ipairs(rooms:GetChildren()) do
+		local cleaningTotal, paintingTotal = 0, 0
+		local subTasks = {}
+
+		-- 🧽 Cleaning subtasks
+		local dirtFolder = room:FindFirstChild("DirtSpots")
+		local trashFolder = room:FindFirstChild("TrashSpots")
+		local windowFolder = room:FindFirstChild("Windows") or room:FindFirstChild("WindowSpots")
+
+		local dirtCount   = (dirtFolder and #dirtFolder:GetChildren()) or 0
+		local trashCount  = (trashFolder and #trashFolder:GetChildren()) or 0
+		local windowCount = (windowFolder and #windowFolder:GetChildren()) or 0
+
+		if dirtCount > 0 then
+			subTasks.Dirt = { Done = 0, Total = dirtCount }
+			cleaningTotal += dirtCount
+		end
+		if trashCount > 0 then
+			subTasks.Trash = { Done = 0, Total = trashCount }
+			cleaningTotal += trashCount
+		end
+		if windowCount > 0 then
+			subTasks.Windows = { Done = 0, Total = windowCount }
+			cleaningTotal += windowCount
+		end
+
+		-- 🎨 Painting
+		local paintFolder = room:FindFirstChild("PaintSections")
+		if paintFolder then
+			paintingTotal += #paintFolder:GetChildren()
+		end
+
+		-- 🧱 Aggregate final room entry
+		if cleaningTotal + paintingTotal > 0 then
+			local roomEntry = {Completed = 0, Total = cleaningTotal + paintingTotal}
+
+			if cleaningTotal > 0 then
+				roomEntry.Cleaning = {
+					Cleaned = 0,
+					Total = cleaningTotal,
+					SubTasks = subTasks
+				}
+			end
+
+			if paintingTotal > 0 then
+				roomEntry.Painting = {
+					Cleaned = 0,
+					Total = paintingTotal
+				}
+			end
+
+			roomData[room.Name] = roomEntry
+		end
+	end
+
+	--[[ 🧩 Debug trace
+	print("✅ [JobPlacement] Built structured room data (SubTask aware):")
+	for roomName, info in pairs(roomData) do
+		print("Room:", roomName)
+		for cat, sub in pairs(info) do
+			if typeof(sub) == "table" then
+				print(string.format("   %s → Total=%s Cleaned=%s", cat, tostring(sub.Total), tostring(sub.Cleaned)))
+				if sub.SubTasks then
+					for subName, subInfo in pairs(sub.SubTasks) do
+						print(string.format("      %s: %d / %d", subName, subInfo.Done or 0, subInfo.Total or 0))
+					end
+				end
+			end
+		end
+	end
+	]]
+
+	return roomData
+end
+
+----------------------------------------------------------------
+-- CLEANUP HELPERS
+----------------------------------------------------------------
+function JobPlacement:FreeZone(zone: BasePart?)
+	if zone then zone:SetAttribute("Occupied", false) end
+end
+
+function JobPlacement:CleanupMap(mapClone: Instance?)
+	if mapClone and mapClone.Parent then mapClone:Destroy() end
+end
+
+function JobPlacement:Cleanup(mapClone: Instance?, zone: BasePart?)
+	self:CleanupMap(mapClone)
+	self:FreeZone(zone)
+end
+
+return JobPlacement

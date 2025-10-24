@@ -1,0 +1,120 @@
+-- Paint Roller LocalScript V1.2
+-- Ammo system + PaintBucket color + Roller recolor + PaintSection server events
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local player = Players.LocalPlayer
+local tool = script.Parent
+local Remotes = ReplicatedStorage:WaitForChild("Remotes")
+
+local PaintSection = Remotes:WaitForChild("PaintSection")
+local RefillRoller = Remotes:WaitForChild("RefillRoller")
+
+----------------------------------------------------------------
+-- SETTINGS
+----------------------------------------------------------------
+local rollerCapacity = 50
+local rollerAmmo = 0
+local currentPaintColor = nil
+local bucketRef = nil
+
+----------------------------------------------------------------
+-- UI + Feedback
+----------------------------------------------------------------
+local function updateUI()
+	print(("Roller Ammo: %d/%d"):format(rollerAmmo, rollerCapacity))
+	if currentPaintColor then
+		print(("Loaded Color: R%.2f G%.2f B%.2f"):format(currentPaintColor.R, currentPaintColor.G, currentPaintColor.B))
+	else
+		print("No paint loaded in roller.")
+	end
+end
+
+----------------------------------------------------------------
+-- REFILL
+----------------------------------------------------------------
+local function refillFromBucket(bucket)
+	if not bucket then return end
+	local paintPart = bucket:FindFirstChild("Paint")
+	if not paintPart or not paintPart:IsA("BasePart") then
+		warn("Bucket has no paint part!")
+		return
+	end
+
+	-- get color from bucket
+	local bucketColor = paintPart.Color
+	local needed = rollerCapacity
+	local gained = RefillRoller:InvokeServer(bucket, needed)
+	if gained <= 0 then
+		print("Bucket is empty!")
+		return
+	end
+
+	rollerAmmo = rollerCapacity
+	currentPaintColor = bucketColor
+	updateUI()
+
+	-- recolor roller visual
+	local rollerVisual = tool:FindFirstChild("Roller")
+	if rollerVisual then
+		if rollerVisual:IsA("BasePart") then
+			rollerVisual.Color = currentPaintColor
+			if rollerVisual:IsA("UnionOperation") then
+				rollerVisual.UsePartColor = true
+			end
+		elseif rollerVisual:IsA("MeshPart") then
+			rollerVisual.Color = currentPaintColor
+		end
+	end
+end
+
+----------------------------------------------------------------
+-- PAINT LOOP
+----------------------------------------------------------------
+local painting = false
+local function paintLoop(target)
+	while painting and target and target.Parent do
+		if rollerAmmo <= 0 then
+			print("Roller empty! Refill at bucket.")
+			break
+		end
+		if not currentPaintColor then
+			print("No paint loaded in roller. Refill first.")
+			break
+		end
+
+		-- spend ammo
+		rollerAmmo -= 1
+		updateUI()
+
+		-- tell server to apply paint
+		PaintSection:FireServer(target, 20, currentPaintColor) -- send color
+
+		task.wait(0.2)
+	end
+end
+
+----------------------------------------------------------------
+-- TOOL EVENTS
+----------------------------------------------------------------
+tool.Activated:Connect(function()
+	local mouse = player:GetMouse()
+	local target = mouse.Target
+	if not target then return end
+
+	if target:GetAttribute("JobPaint") then
+		painting = true
+		task.spawn(function()
+			paintLoop(target)
+		end)
+	elseif target:GetAttribute("PaintBucket") then
+		-- clicked bucket
+		bucketRef = target
+		refillFromBucket(bucketRef)
+	end
+end)
+
+tool.Deactivated:Connect(function()
+	painting = false
+end)

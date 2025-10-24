@@ -1,0 +1,398 @@
+-- Jobs (Tasks View) V2.1.2
+-- • Divider now matches Theme.Accent (light blue highlight)
+-- • Slight glow using transparency for soft illuminated look
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Jobs = {}
+
+function Jobs.Setup(page, Remotes, Theme)
+	local JobProgress = Remotes:WaitForChild("JobProgress")
+	local FinishJob   = Remotes:WaitForChild("FinishJob")
+	local CancelJob   = Remotes:WaitForChild("CancelJob")
+	local currentTheme = Theme
+
+	-- listen for live theme updates
+	if Theme and Theme._onChanged then
+		Theme._onChanged.Event:Connect(function(newTheme)
+			currentTheme = newTheme
+			for _,desc in ipairs(page:GetDescendants()) do
+				if desc:GetAttribute("ThemedCard") then
+					desc.BackgroundColor3 = newTheme.Button
+				elseif desc:GetAttribute("ThemedStroke") and desc:IsA("UIStroke") then
+					desc.Color = newTheme.BezelStroke
+				elseif desc:IsA("TextLabel") or desc:IsA("TextButton") then
+					desc.TextColor3 = newTheme.Text
+				elseif desc:IsA("UIGradient") then
+					desc.Color = ColorSequence.new{
+						ColorSequenceKeypoint.new(0, newTheme.Button:lerp(Color3.new(1,1,1), 0.05)),
+						ColorSequenceKeypoint.new(1, newTheme.Button:lerp(Color3.new(0,0,0), 0.05))
+					}
+				end
+			end
+		end)
+	end
+
+	local okConfig, Config = pcall(function() return require(ReplicatedStorage:WaitForChild("Config")) end)
+	local FINISH_THRESHOLD = 0.9
+	if okConfig and Config and Config.Economy and typeof(Config.Economy.JobFinishThreshold) == "number" then
+		FINISH_THRESHOLD = Config.Economy.JobFinishThreshold
+	end
+
+	----------------------------------------------------------------
+	-- STATE
+	----------------------------------------------------------------
+	local currentData = nil
+	local selectedRoom = nil
+
+	----------------------------------------------------------------
+	-- HEADER
+	----------------------------------------------------------------
+	page.BackgroundTransparency = 1
+
+	local header = Instance.new("Frame", page)
+	header.Name = "Header"
+	header.Size = UDim2.new(1, -16, 0, 56)
+	header.Position = UDim2.new(0, 8, 0, 8)
+	header.BackgroundTransparency = 1
+
+	local title = Instance.new("TextLabel", header)
+	title.BackgroundTransparency = 1
+	title.Text = "Tasks"
+	title.Font = Enum.Font.SourceSansBold
+	title.TextSize = 32
+	title.TextColor3 = Theme.Text
+	title.TextXAlignment = Enum.TextXAlignment.Center
+	title.Size = UDim2.new(1, 0, 1, 0)
+
+	local overallPct = Instance.new("TextLabel", header)
+	overallPct.BackgroundTransparency = 1
+	overallPct.TextXAlignment = Enum.TextXAlignment.Right
+	overallPct.TextColor3 = Theme.Text
+	overallPct.Font = Enum.Font.SourceSansSemibold
+	overallPct.TextSize = 22
+	overallPct.Text = ""
+	overallPct.Size = UDim2.new(0, 140, 1, 0)
+	overallPct.Position = UDim2.new(1, -150, 0, 0)
+
+	----------------------------------------------------------------
+	-- BODY
+	----------------------------------------------------------------
+	local body = Instance.new("Frame", page)
+	body.Name = "Body"
+	body.Size = UDim2.new(0.70, 0, 1, -120)
+	body.Position = UDim2.new(0.15, 0, 0, 72)
+	body.BackgroundTransparency = 1
+
+	-- Rooms Column
+	local roomsCol = Instance.new("Frame", body)
+	roomsCol.Name = "RoomsCol"
+	roomsCol.Size = UDim2.new(0.33, -4, 1, 0)
+	roomsCol.BackgroundTransparency = 1
+
+	local roomsList = Instance.new("ScrollingFrame", roomsCol)
+	roomsList.Name = "RoomsList"
+	roomsList.BackgroundTransparency = 1
+	roomsList.BorderSizePixel = 0
+	roomsList.Size = UDim2.new(1, 0, 1, 0)
+	roomsList.ScrollBarThickness = 6
+	local roomsLayout = Instance.new("UIListLayout", roomsList)
+	roomsLayout.Padding = UDim.new(0, 8)
+	roomsLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	roomsLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+		roomsList.CanvasSize = UDim2.new(0, 0, 0, roomsLayout.AbsoluteContentSize.Y + 8)
+	end)
+
+	-- Divider (accent light blue)
+	local divider = Instance.new("Frame", body)
+	divider.Name = "Divider"
+	divider.BackgroundColor3 = Theme.Accent
+	divider.BorderSizePixel = 0
+	divider.Size = UDim2.new(0, 8, 1, 0)
+	divider.Position = UDim2.new(0.33, -4, 0, 0)
+	divider.BackgroundTransparency = 0.25 -- soft glow effect
+
+	-- Tasks Column
+	local tasksCol = Instance.new("Frame", body)
+	tasksCol.Name = "TasksCol"
+	tasksCol.Size = UDim2.new(0.67, -4, 1, 0)
+	tasksCol.Position = UDim2.new(0.33, 4, 0, 0)
+	tasksCol.BackgroundTransparency = 1
+
+	local tasksList = Instance.new("ScrollingFrame", tasksCol)
+	tasksList.Name = "TasksList"
+	tasksList.BackgroundTransparency = 1
+	tasksList.BorderSizePixel = 0
+	tasksList.Size = UDim2.new(1, 0, 1, 0)
+	tasksList.ScrollBarThickness = 6
+	local tasksLayout = Instance.new("UIListLayout", tasksList)
+	tasksLayout.Padding = UDim.new(0, 6)
+	tasksLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	tasksLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+		tasksList.CanvasSize = UDim2.new(0, 0, 0, tasksLayout.AbsoluteContentSize.Y + 8)
+	end)
+
+	----------------------------------------------------------------
+	-- FOOTER
+	----------------------------------------------------------------
+	local footer = Instance.new("Frame", page)
+	footer.Name = "Footer"
+	footer.Size = UDim2.new(0.70, 0, 0, 44)
+	footer.Position = UDim2.new(0.15, 0, 1, -52)
+	footer.BackgroundTransparency = 1
+
+	local finishBtn = Instance.new("TextButton", footer)
+	finishBtn.Text = "Finish"
+	finishBtn.Size = UDim2.new(0, 140, 1, 0)
+	finishBtn.Position = UDim2.new(1, -300, 0, 0)
+	finishBtn.BackgroundColor3 = Theme.Success
+	finishBtn.TextColor3 = Theme.Text
+	finishBtn.BorderSizePixel = 0
+	finishBtn.Visible = false
+
+	local cancelBtn = Instance.new("TextButton", footer)
+	cancelBtn.Text = "Cancel"
+	cancelBtn.Size = UDim2.new(0, 140, 1, 0)
+	cancelBtn.Position = UDim2.new(1, -150, 0, 0)
+	cancelBtn.BackgroundColor3 = Theme.Warning
+	cancelBtn.TextColor3 = Theme.Text
+	cancelBtn.BorderSizePixel = 0
+	cancelBtn.Visible = false
+
+	----------------------------------------------------------------
+	-- HELPERS
+	----------------------------------------------------------------
+	local function clearChildren(frame)
+		for _, c in ipairs(frame:GetChildren()) do
+			if c:IsA("GuiObject") then c:Destroy() end
+		end
+	end
+
+	local function roomPct(roomData)
+		local done, total = 0, 0
+		for _, cat in pairs(roomData) do
+			if typeof(cat) == "table" and cat.Total then
+				total += cat.Total
+				done += (cat.Cleaned or cat.Completed or 0)
+			end
+		end
+		if total <= 0 then return 0 end
+		return math.floor((done / total) * 100 + 0.5)
+	end
+
+	local function selectRoom(name)
+		selectedRoom = name
+		for _, item in ipairs(roomsList:GetChildren()) do
+			if item:IsA("TextButton") then
+				item.BackgroundColor3 = (item.Name == name) and Theme.Accent or Theme.Button
+			end
+		end
+
+		clearChildren(tasksList)
+		if not currentData or not currentData.Rooms then return end
+		local rData = currentData.Rooms[name]
+		if not rData then return end
+
+		for catName, cat in pairs(rData) do
+			if typeof(cat) == "table" and cat.Total then
+				local hasSubs = (cat.SubTasks and next(cat.SubTasks) ~= nil)
+
+				-- show category only if there are NO subtasks
+				if not hasSubs then
+					local pct = 0
+					if cat.Total > 0 then
+						pct = math.floor(((cat.Cleaned or cat.Completed or 0) / cat.Total) * 100 + 0.5)
+					end
+
+					local line = Instance.new("Frame")
+					line.Size = UDim2.new(1, 0, 0, 52)
+					line.BackgroundColor3 = Theme.Glass
+					line.BackgroundTransparency = 0.2
+					line.BorderSizePixel = 0
+					line.Parent = tasksList
+					line:SetAttribute("ThemedCard", true)
+
+					local grad = Instance.new("UIGradient", line)
+					grad.Color = ColorSequence.new{
+						ColorSequenceKeypoint.new(0, Theme.Button:lerp(Color3.new(1,1,1), 0.05)),
+						ColorSequenceKeypoint.new(1, Theme.Button:lerp(Color3.new(0,0,0), 0.05))
+					}
+					grad.Rotation = 90
+					grad.Transparency = NumberSequence.new(0.05)
+
+					local lbl = Instance.new("TextLabel", line)
+					lbl.BackgroundTransparency = 1
+					lbl.TextXAlignment = Enum.TextXAlignment.Left
+					lbl.Font = Enum.Font.SourceSans
+					lbl.TextSize = 22
+					lbl.TextColor3 = Theme.Text
+					lbl.Text = ("  • %s"):format(catName)
+					lbl.Size = UDim2.new(1, -140, 1, 0)
+					lbl.Position = UDim2.new(0, 10, 0, 0)
+
+					local pctLbl = Instance.new("TextLabel", line)
+					pctLbl.BackgroundTransparency = 1
+					pctLbl.TextXAlignment = Enum.TextXAlignment.Right
+					pctLbl.Font = Enum.Font.SourceSansSemibold
+					pctLbl.TextSize = 22
+					pctLbl.TextColor3 = Theme.Text
+					pctLbl.Text = ("%d%%"):format(pct)
+					pctLbl.Size = UDim2.new(0, 70, 1, 0)
+					pctLbl.Position = UDim2.new(1, -80, 0, 0)
+
+				else
+					-- render subtasks in full-size boxes
+					for subName, subData in pairs(cat.SubTasks) do
+						if typeof(subData) == "table" then
+							local done = subData.Done or 0
+							local total = subData.Total or 0
+							local pct = (total > 0) and math.floor((done / total) * 100 + 0.5) or 0
+
+							local subLine = Instance.new("Frame")
+							subLine.Size = UDim2.new(1, 0, 0, 52) -- 👈 same height as main cards
+							subLine.BackgroundColor3 = Theme.Glass
+							subLine.BackgroundTransparency = 0.2
+							subLine.BorderSizePixel = 0
+							subLine.Parent = tasksList
+							subLine:SetAttribute("ThemedCard", true)
+
+							local grad = Instance.new("UIGradient", subLine)
+							grad.Color = ColorSequence.new{
+								ColorSequenceKeypoint.new(0, Theme.Button:lerp(Color3.new(1,1,1), 0.05)),
+								ColorSequenceKeypoint.new(1, Theme.Button:lerp(Color3.new(0,0,0), 0.05))
+							}
+							grad.Rotation = 90
+							grad.Transparency = NumberSequence.new(0.05)
+
+							local lbl = Instance.new("TextLabel", subLine)
+							lbl.BackgroundTransparency = 1
+							lbl.TextXAlignment = Enum.TextXAlignment.Left
+							lbl.Font = Enum.Font.SourceSans
+							lbl.TextSize = 22
+							lbl.TextColor3 = Theme.Text
+							lbl.Size = UDim2.new(1, -140, 1, 0)
+							lbl.Position = UDim2.new(0, 10, 0, 0)
+
+							-- nicer naming for subtasks
+							local displayName = subName
+							local pretty = {
+								Trash = "Remove trash",
+								Dirt = "Clean dirt",
+								Windows = "Clean windows",
+								Window = "Clean window",
+							}
+							displayName = pretty[subName] or subName
+
+							lbl.Text = ("  • %s"):format(displayName)
+
+							local pctLbl = Instance.new("TextLabel", subLine)
+							pctLbl.BackgroundTransparency = 1
+							pctLbl.TextXAlignment = Enum.TextXAlignment.Right
+							pctLbl.Font = Enum.Font.SourceSansSemibold
+							pctLbl.TextSize = 22
+							pctLbl.TextColor3 = Theme.Text
+							pctLbl.Text = ("%d%%"):format(pct)
+							pctLbl.Size = UDim2.new(0, 70, 1, 0)
+							pctLbl.Position = UDim2.new(1, -80, 0, 0)
+						end
+					end
+				end
+			end
+		end
+	end
+
+	local function repopulateRooms()
+		clearChildren(roomsList)
+		if not currentData or not currentData.Rooms then return end
+
+		local firstRoom = nil
+		for rName, rData in pairs(currentData.Rooms) do
+			firstRoom = firstRoom or rName
+			local btn = Instance.new("TextButton")
+			btn.Name = rName
+			btn.Size = UDim2.new(1, 0, 0, 60)
+			btn.BackgroundColor3 = Theme.Button
+			btn.Text = ""
+			btn.BorderSizePixel = 0
+			btn.Parent = roomsList
+			btn:SetAttribute("ThemedCard", true)
+
+			local grad = Instance.new("UIGradient", btn)
+			grad.Color = ColorSequence.new{
+				ColorSequenceKeypoint.new(0, Theme.Button:lerp(Color3.new(1,1,1), 0.05)),
+				ColorSequenceKeypoint.new(1, Theme.Button:lerp(Color3.new(0,0,0), 0.05))
+			}
+			grad.Rotation = 90 -- vertical fade
+			grad.Transparency = NumberSequence.new(0.05)
+
+			local lbl = Instance.new("TextLabel", btn)
+			lbl.BackgroundTransparency = 1
+			lbl.Font = Enum.Font.SourceSansSemibold
+			lbl.TextSize = 22
+			lbl.TextColor3 = Theme.Text
+			lbl.TextXAlignment = Enum.TextXAlignment.Left
+			lbl.Text = ("  %s"):format(rName)
+			lbl.Size = UDim2.new(1, -80, 1, 0)
+			lbl.Position = UDim2.new(0, 8, 0, 0)
+
+			local pct = roomPct(rData)
+			local pctLbl = Instance.new("TextLabel", btn)
+			pctLbl.BackgroundTransparency = 1
+			pctLbl.TextXAlignment = Enum.TextXAlignment.Right
+			pctLbl.Font = Enum.Font.SourceSans
+			pctLbl.TextSize = 20
+			pctLbl.TextColor3 = Theme.Text
+			pctLbl.Text = ("%d%%"):format(pct)
+			pctLbl.Size = UDim2.new(0, 60, 1, 0)
+			pctLbl.Position = UDim2.new(1, -64, 0, 0)
+
+			btn.MouseButton1Click:Connect(function()
+				selectRoom(rName)
+			end)
+		end
+
+		if firstRoom then selectRoom(firstRoom) end
+	end
+
+	local function updateHeaderAndButtons()
+		if not currentData or not currentData.Totals then
+			overallPct.Text = ""
+			finishBtn.Visible = false
+			cancelBtn.Visible = false
+			return
+		end
+
+		local cleaned = currentData.Totals.Cleaned or 0
+		local total   = currentData.Totals.Total or 0
+		local pct = (total > 0) and (cleaned / total) or 0
+		local pctInt = math.floor(pct * 100 + 0.5)
+		overallPct.Text = ("%d%%"):format(pctInt)
+		cancelBtn.Visible = total > 0
+		finishBtn.Visible = (pct >= FINISH_THRESHOLD)
+	end
+
+	cancelBtn.MouseButton1Click:Connect(function()
+		CancelJob:FireServer()
+	end)
+	finishBtn.MouseButton1Click:Connect(function()
+		FinishJob:FireServer()
+	end)
+
+	JobProgress.OnClientEvent:Connect(function(data)
+		if typeof(data) ~= "table" or data.Ended or data.Error then
+			currentData = nil
+			updateHeaderAndButtons()
+			clearChildren(roomsList)
+			clearChildren(tasksList)
+			return
+		end
+		if data[1] and data[1].Rooms then data = data[1] end
+		currentData = data
+		updateHeaderAndButtons()
+		repopulateRooms()
+	end)
+
+	updateHeaderAndButtons()
+end
+
+return Jobs

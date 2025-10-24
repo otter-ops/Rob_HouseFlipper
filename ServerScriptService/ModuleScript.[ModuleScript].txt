@@ -1,0 +1,30 @@
+-- PaintService V1.0
+-- Handles roller color replication + future paint-related effects
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UpdateRollerColor = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("UpdateRollerColor")
+
+-- Fired by client when they refill the roller with a color
+UpdateRollerColor.OnServerEvent:Connect(function(plr, color)
+	if typeof(color) ~= "Color3" then return end
+
+	local char = plr.Character
+	if not char then return end
+
+	-- find roller in the equipped paint tool
+	local tool = char:FindFirstChild("PaintTool") or char:FindFirstChildWhichIsA("Tool")
+	if not tool then return end
+
+	local roller = tool:FindFirstChild("Roller")
+	if roller and roller:IsA("BasePart") then
+		roller.Color = color
+		if roller:IsA("UnionOperation") then roller.UsePartColor = true end
+
+		-- replicate the color to all other players
+		for _,other in ipairs(game.Players:GetPlayers()) do
+			if other ~= plr then
+				UpdateRollerColor:FireClient(other, plr, color)
+			end
+		end
+	end
+end)

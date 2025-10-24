@@ -1,0 +1,88 @@
+-- TrashTool LocalScript V1.1.0
+-- Adds range checking for trash/bin interaction
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local player = Players.LocalPlayer
+local tool = script.Parent
+
+local Remotes = ReplicatedStorage:WaitForChild("Remotes")
+local PickupTrash = Remotes:WaitForChild("PickupTrash")
+local EmptyBin = Remotes:WaitForChild("EmptyBin")
+
+----------------------------------------------------------------
+-- CONFIG
+----------------------------------------------------------------
+local carried = 0
+local capacity = 8
+local HLS = {}
+local MAX_DISTANCE = 10 -- studs; make skill-scalable later
+
+----------------------------------------------------------------
+-- Highlight helpers
+----------------------------------------------------------------
+local function addHighlight(obj,color)
+	if obj:FindFirstChild("TrashHighlight") then return end
+	local hl = Instance.new("Highlight")
+	hl.Name = "TrashHighlight"
+	hl.FillTransparency = 1
+	hl.OutlineColor = color
+	hl.Parent = obj
+	hl.Adornee = obj
+	table.insert(HLS,hl)
+end
+local function clearHighlights()
+	for _,hl in ipairs(HLS) do if hl then hl:Destroy() end end
+	HLS = {}
+end
+
+----------------------------------------------------------------
+-- Equip / Unequip
+----------------------------------------------------------------
+tool.Equipped:Connect(function()
+	clearHighlights()
+	for _,inst in ipairs(workspace:GetDescendants()) do
+		if inst:GetAttribute("JobTrash") then
+			addHighlight(inst, Color3.fromRGB(0,180,255))
+		elseif inst:GetAttribute("JobBin") then
+			addHighlight(inst, Color3.fromRGB(0,255,0))
+		end
+	end
+end)
+tool.Unequipped:Connect(clearHighlights)
+
+----------------------------------------------------------------
+-- Action
+----------------------------------------------------------------
+tool.Activated:Connect(function()
+	local mouse = player:GetMouse()
+	local target = mouse.Target
+	if not target then return end
+
+	-- check distance from player
+	local char = player.Character
+	if not char or not char.PrimaryPart then return end
+	local dist = (char.PrimaryPart.Position - target.Position).Magnitude
+	if dist > MAX_DISTANCE then
+		warn("Too far away to interact with "..target.Name)
+		return
+	end
+
+	if target:GetAttribute("JobTrash") then
+		if carried < capacity then
+			PickupTrash:FireServer(target)
+			carried += 1
+			if carried >= capacity then
+				print("Trash bag full! Empty at a bin.")
+			end
+		else
+			print("Bag is full, go to a bin.")
+		end
+	elseif target:GetAttribute("JobBin") then
+		if carried > 0 then
+			EmptyBin:FireServer(target, carried)
+			print("Emptied bin, removed "..carried.." trash.")
+			carried = 0
+		end
+	end
+end)

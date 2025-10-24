@@ -1,0 +1,132 @@
+-- AdminModule V1.9
+
+----------------------------------------------------------------
+-- SERVICES
+----------------------------------------------------------------
+local Players=game:GetService("Players")
+local DataStoreService=game:GetService("DataStoreService")
+local ReplicatedStorage=game:GetService("ReplicatedStorage")
+local ServerScriptService=game:GetService("ServerScriptService")
+local AdminMessage=ReplicatedStorage:WaitForChild("AdminMessage")
+local JobLifecycle=require(ServerScriptService:WaitForChild("Services"):WaitForChild("Jobs"):WaitForChild("Modules"):WaitForChild("JobLifecycle"))
+
+----------------------------------------------------------------
+-- MODULE
+----------------------------------------------------------------
+local AdminModule={}; local Connections={}; local Commands={}
+local Admins={"257640997"} -- replace with your UserId
+local DS_NAME="HF_PlayerData_v1"; local KEY_PREFIX="u_"
+local function keyFor(userId) return KEY_PREFIX..userId end
+local function isAdmin(p) return table.find(Admins,p.UserId)~=nil end
+local function sysMsg(speaker,text,color) AdminMessage:FireClient(speaker,text,color or Color3.new(1,1,0)) end
+
+-- optional: call PlayerData.MarkWiped if available
+local function markWipedIfAvailable(userId)
+	local okPD,PlayerData=pcall(function() return require(ServerScriptService:WaitForChild("PlayerData")) end)
+	if okPD and PlayerData and PlayerData.MarkWiped then pcall(PlayerData.MarkWiped,userId) end
+end
+
+----------------------------------------------------------------
+-- COMMANDS
+----------------------------------------------------------------
+function AdminModule.BuildCommands()
+	Commands={}
+
+	-- GENERAL
+	Commands.kick=function(s,a) local t=Players:FindFirstChild(a[1]);if t then t:Kick("Kicked by admin.") end end
+	Commands.kill=function(s,a) local t=Players:FindFirstChild(a[1]);if t and t.Character and t.Character:FindFirstChild("Humanoid") then t.Character.Humanoid.Health=0 end end
+	Commands.tp=function(s,a) local p1,p2=Players:FindFirstChild(a[1]),Players:FindFirstChild(a[2]);if p1 and p2 and p1.Character and p2.Character then p1.Character:MoveTo(p2.Character:GetPivot().Position+Vector3.new(2,0,0)) end end
+	Commands.bring=function(s,a) local t=Players:FindFirstChild(a[1]);if t and t.Character and s.Character then t.Character:MoveTo(s.Character:GetPivot().Position+Vector3.new(2,0,0)) end end
+
+	-- DIAGNOSTICS
+	Commands.ping=function(s,a) sysMsg(s,"Pong [TODO ping]",Color3.new(0,1,1)) end
+	Commands.position=function(s,a) local t=Players:FindFirstChild(a[1]) or s;if t and t.Character then sysMsg(s,t.Name.." pos="..tostring(t.Character:GetPivot().Position),Color3.new(0,1,1)) end end
+
+	-- DATA
+	Commands.wipe=function(s,a)
+		if not a[1] then sysMsg(s,"Usage: :wipe <player>",Color3.new(1,0,0)); return end
+		local t=Players:FindFirstChild(a[1]); if not t then sysMsg(s,"Player '"..a[1].."' not found.",Color3.new(1,0,0)); return end
+		local store=DataStoreService:GetDataStore(DS_NAME); local key=keyFor(t.UserId)
+		markWipedIfAvailable(t.UserId); local ok,err=pcall(function() store:RemoveAsync(key) end)
+		if ok then sysMsg(s,"Wiped datastore for "..t.Name..". Fresh on next join.",Color3.new(1,0,0)) else sysMsg(s,"Wipe failed: "..tostring(err),Color3.new(1,0,0)) end
+	end
+
+	Commands.wipeself=function(s,a)
+		local store=DataStoreService:GetDataStore(DS_NAME); local key=keyFor(s.UserId)
+		markWipedIfAvailable(s.UserId); local ok,err=pcall(function() store:RemoveAsync(key) end)
+		if ok then sysMsg(s,"Your datastore wiped. Fresh on next join.",Color3.new(1,0,0)) else sysMsg(s,"Self wipe failed: "..tostring(err),Color3.new(1,0,0)) end
+	end
+
+	-- ECONOMY
+	Commands.givecash=function(s,a) sysMsg(s,"Gave "..(a[2] or "?").." cash to "..(a[1] or "?").." [TODO]",Color3.new(0,1,0)) end
+	Commands.setcash=function(s,a) end -- TODO
+	Commands.takecash=function(s,a) end -- TODO
+	Commands.refund=function(s,a) end -- TODO
+	Commands.resetcash=function(s,a) end -- TODO
+
+	-- PLOTS / HOUSES
+	Commands.resetplot=function(s,a) sysMsg(s,"Reset plot for "..(a[1] or "?").." [TODO]",Color3.new(0.7,0.7,1)) end
+	Commands.givehouse=function(s,a) end -- TODO
+	Commands.houseinfo=function(s,a) end -- TODO
+	Commands.tpplot=function(s,a) end -- TODO
+	Commands.furnish=function(s,a) end -- TODO
+
+	-- JOBS / CONTRACTS
+	Commands.setskill=function(s,a) end -- TODO
+	Commands.unlockjob=function(s,a) end -- TODO
+	Commands.completecontract=function(s,a) end -- TODO
+	Commands.clearcontracts=function(s,a) end -- TODO
+	Commands.fastcontract=function(s,a) end -- TODO
+	Commands.jobs=function(s,a)
+		local sub=(a[1] and a[1]:lower()) or "list"
+		if sub=="list" then local list=(JobLifecycle.ListActive and JobLifecycle:ListActive()) or {}; if #list==0 then sysMsg(s,"No active jobs.",Color3.new(0.7,0.7,1)); return end; local t={"Active jobs:"}; for _,j in ipairs(list) do table.insert(t,string.format("• %s (%d): job=%s map=%s zone=%s %d/%d",j.Name,j.UserId,tostring(j.JobIdx),tostring(j.Map),tostring(j.Zone),tonumber(j.Cleaned or 0),tonumber(j.Total or 0))) end; sysMsg(s,table.concat(t,"\n"),Color3.new(0.7,0.7,1)); return end
+		if sub=="end" then local who=a[2]; if not who then sysMsg(s,"Usage: :jobs end <player|userId>",Color3.new(1,0,0)); return end; local uid=tonumber(who); if not uid then local t=Players:FindFirstChild(who); if not t then sysMsg(s,"Player '"..who.."' not found.",Color3.new(1,0,0)); return end; uid=t.UserId end; local ok,msg=JobLifecycle:EndJobFor(uid,"Admin"); sysMsg(s,ok and ("Ended job for "..who) or ("Failed: "..tostring(msg)), ok and Color3.new(0,1,0) or Color3.new(1,0,0)); return end
+		if sub=="sweep" then local JZ=workspace:FindFirstChild("JobZones"); if not JZ then sysMsg(s,"No JobZones found.",Color3.new(1,0,0)); return end; local inUse=(JobLifecycle.GetActiveZonesSet and JobLifecycle:GetActiveZonesSet()) or {}; local freed=0; for _,zone in ipairs(JZ:GetChildren()) do if zone:GetAttribute("Occupied") and not inUse[zone] then zone:SetAttribute("Occupied",false); freed+=1 end end; sysMsg(s,("Sweep complete: freed %d zones."):format(freed),Color3.new(0.7,0.7,1)); return end
+		sysMsg(s,"Usage: :jobs list | :jobs end <player|userId> | :jobs sweep",Color3.new(1,1,0))
+	end
+
+	-- ACHIEVEMENTS
+	Commands.unlockachievement=function(s,a) end -- TODO
+	Commands.resetachievements=function(s,a) end -- TODO
+
+	-- FUN / DEBUG
+	Commands.noclip=function(s,a) end -- TODO
+	Commands.fly=function(s,a) end -- TODO
+	Commands.tools=function(s,a) end -- TODO
+	Commands.freebuild=function(s,a) end -- TODO
+	Commands.errors=function(s,a) end -- TODO
+	Commands.debugui=function(s,a) end -- TODO
+
+	-- SERVER CONTROL
+	Commands.shutdown=function(s,a) for _,plr in ipairs(Players:GetPlayers()) do plr:Kick("Server shutdown by admin.") end end
+	Commands.lockserver=function(s,a) end -- TODO
+	Commands.unlockserver=function(s,a) end -- TODO
+	Commands.system=function(s,a) end -- TODO
+
+	-- UTILITIES
+	Commands.cmds=function(s,a) local list={} for n in pairs(Commands) do table.insert(list,":"..n) end table.sort(list) sysMsg(s,"Available:\n"..table.concat(list,", "),Color3.new(0.5,1,0.5)) end
+	Commands.re=function(s,a) require(script).Init(); sysMsg(s,"Admin cmds reloaded.",Color3.new(0,1,0)) end
+end
+
+----------------------------------------------------------------
+-- INIT
+----------------------------------------------------------------
+function AdminModule.Init()
+	for _,c in ipairs(Connections) do c:Disconnect() end; Connections={}
+	AdminModule.BuildCommands()
+	local conn=Players.PlayerAdded:Connect(function(p)
+		p.Chatted:Connect(function(m)
+			if not isAdmin(p) then return end
+			if m:sub(1,1)==":" then
+				local split=m:sub(2):split(" "); local cmd=split[1]:lower(); table.remove(split,1)
+				if Commands[cmd] then Commands[cmd](p,split) else sysMsg(p,"Unknown :"..cmd,Color3.new(1,0,0)) end
+			end
+		end)
+	end)
+	table.insert(Connections,conn)
+end
+
+----------------------------------------------------------------
+-- RETURN
+----------------------------------------------------------------
+return AdminModule

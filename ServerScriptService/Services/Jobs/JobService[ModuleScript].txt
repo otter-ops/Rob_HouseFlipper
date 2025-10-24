@@ -1,0 +1,123 @@
+-- JobService.lua (V2.0.0 – failsafe load)
+-- Creates Remotes up-front, then safely requires & inits modules
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ServerStorage     = game:GetService("ServerStorage")
+
+local Remotes = ReplicatedStorage:FindFirstChild("Remotes") or Instance.new("Folder")
+Remotes.Name = "Remotes"; Remotes.Parent = ReplicatedStorage
+local function ensureRE(name) local r=Remotes:FindFirstChild(name); if not r then r=Instance.new("RemoteEvent"); r.Name=name; r.Parent=Remotes end; return r end
+local function ensureRF(name) local r=Remotes:FindFirstChild(name); if not r then r=Instance.new("RemoteFunction"); r.Name=name; r.Parent=Remotes end; return r end
+
+-- Lifecycle
+local StartJob        = ensureRE("StartJob")
+local FinishJob       = ensureRE("FinishJob")
+local CancelJob       = Remotes:FindFirstChild("CancelJob") or ensureRE("CancelJob")
+local JobStarted = ensureRE("JobStarted")
+-- Progress & data
+local JobProgressEvent= Remotes:FindFirstChild("JobProgress") or ensureRE("JobProgress")
+local RequestJobs     = ensureRF("RequestJobs")
+local RequestProfile  = ensureRF("RequestProfile")
+local ClientData      = ensureRE("ClientData")
+-- Tasks
+local CleanRequest    = Remotes:FindFirstChild("CleanRequest") or ensureRE("CleanRequest")
+local PickupTrash     = ensureRE("PickupTrash")
+local EmptyBin        = ensureRE("EmptyBin")
+local PaintSection    = ensureRE("PaintSection")
+local RefillRoller    = ensureRF("RefillRoller")
+local UpdateRollerColor = ensureRE("UpdateRollerColor")
+local PaintApply = ensureRF("PaintApply")
+local BeginWindow  = ensureRE("BeginWindowCleaning")
+local UpdateWindow = ensureRE("UpdateWindowCleaning")
+local EndWindow    = ensureRE("EndWindowCleaning")
+-- Skills
+local BuySkill        = ensureRF("BuySkill")
+
+print("[JobService] Remotes ready at:", Remotes:GetFullName())
+
+local function srequire(label, modInst)
+	local ok, res = pcall(require, modInst)
+	if not ok then
+		warn(("[JobService] require failed for %s: %s"):format(label, tostring(res)))
+		return nil
+	end
+	return res
+end
+
+local Modules = script.Parent:WaitForChild("Modules")
+
+local Config, PlayerData, JobProgress, SessionManager, PermissionService
+local JobPlacement, JobTasks, JobLifecycle
+
+local JobService = {}
+
+function JobService:Init()
+	print("[JobService] Initializing (V2 Modular, failsafe)...")
+
+	-- Core deps
+	Config           = srequire("Config", ReplicatedStorage:WaitForChild("Config"))
+	PlayerData       = srequire("PlayerData", script.Parent.Parent:WaitForChild("PlayerData"))
+	JobProgress      = srequire("JobProgress", script.Parent:WaitForChild("JobProgress"))
+	SessionManager   = srequire("SessionManager", script.Parent:WaitForChild("SessionManager"))
+	PermissionService= srequire("PermissionService", script.Parent:WaitForChild("PermissionService"))
+
+	-- Submodules
+	JobPlacement     = srequire("JobPlacement", Modules:WaitForChild("JobPlacement"))
+	JobTasks         = srequire("JobTasks", Modules:WaitForChild("JobTasks"))
+	JobLifecycle     = srequire("JobLifecycle", Modules:WaitForChild("JobLifecycle"))
+
+	if not (Config and PlayerData and JobProgress and SessionManager and PermissionService and JobPlacement and JobTasks and JobLifecycle) then
+		warn("[JobService] Init aborted (some modules failed to load). Remotes exist; fix requires above.")
+		return
+	end
+
+	RequestProfile.OnServerInvoke = function(plr)
+		local data = PlayerData.Get(plr); if not data then return nil end
+		data.Effects = PlayerData.GetEffects(plr)
+		return data
+	end
+	RequestJobs.OnServerInvoke = function(plr)
+		local prof = PlayerData.Get(plr); local level = (prof and prof.Level) or 1; local list = {}
+		for i,job in ipairs(Config.Jobs) do
+			if level >= (job.MinLevel or 1) then
+				table.insert(list, {Index=i, Name=job.Name, BaseReward=job.BaseReward, DifficultyMult=job.DifficultyMult})
+			end
+		end
+		return list
+	end
+	BuySkill.OnServerInvoke = function(plr, skillId)
+		local skillCost
+		for _,list in pairs(Config.SkillTree) do
+			for _,node in ipairs(list) do if node.Id==skillId then skillCost=node.Cost break end end
+			if skillCost then break end
+		end
+		if not skillCost then return false, "Skill not found" end
+		return PlayerData.ApplySkillPurchase(plr, skillId, skillCost)
+	end
+
+	JobPlacement:Init({
+		Config = Config, JobProgress = JobProgress, SessionManager = SessionManager,
+		PermissionService = PermissionService, ServerStorage = ServerStorage,
+		JobProgressEvent = JobProgressEvent,
+	})
+	JobTasks:Init({
+		Config = Config, PlayerData = PlayerData, PermissionService = PermissionService,
+		JobProgress = JobProgress, JobProgressEvent = JobProgressEvent,
+		CleanRequest = CleanRequest, PaintSection = PaintSection, RefillRoller = RefillRoller,
+		PickupTrash = PickupTrash, EmptyBin = EmptyBin, UpdateRollerColor = UpdateRollerColor,
+		PaintApply = PaintApply
+	})
+	JobLifecycle:Init({
+		Config = Config, PlayerData = PlayerData, JobProgress = JobProgress,
+		SessionManager = SessionManager, PermissionService = PermissionService,
+		Placement = JobPlacement, Tasks = JobTasks, JobProgressEvent = JobProgressEvent,
+	})
+
+	StartJob.OnServerEvent:Connect(function(plr, jobIndex) JobLifecycle:StartJob(plr, jobIndex) end)
+	FinishJob.OnServerEvent:Connect(function(plr) JobLifecycle:FinishJob(plr) end)
+	CancelJob.OnServerEvent:Connect(function(plr) JobLifecycle:CancelJob(plr) end)
+
+	print("[JobService] Ready.")
+end
+
+return JobService

@@ -1,0 +1,210 @@
+-- Settings V2.1.2 (Jobs-Style Layout)
+--[[ 
+Features
+-> Identical structure to Jobs/Tasks layout
+-> Categories on left, options on right
+-> Theme buttons with color swatches & gradient cards
+-> Accent divider glow identical to Tasks
+-> Fully theme-reactive
+]]
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+local SaveSetting = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("SaveSetting")
+
+local Settings = {}
+
+function Settings.Setup(page, Remotes, Theme, tablet, _, applyTheme)
+	local currentTheme = Theme
+	for _, c in ipairs(page:GetChildren()) do c:Destroy() end
+
+	-- 🔄 Live theme reaction
+	if Theme and Theme._onChanged then
+		Theme._onChanged.Event:Connect(function(newTheme)
+			currentTheme = newTheme
+			for _, desc in ipairs(page:GetDescendants()) do
+				if desc:GetAttribute("ThemedCard") then
+					desc.BackgroundColor3 = newTheme.Button
+				elseif desc:IsA("TextLabel") or desc:IsA("TextButton") then
+					desc.TextColor3 = newTheme.Text
+				elseif desc:IsA("UIGradient") then
+					desc.Color = ColorSequence.new{
+						ColorSequenceKeypoint.new(0, newTheme.Button:lerp(Color3.new(1,1,1), 0.05)),
+						ColorSequenceKeypoint.new(1, newTheme.Button:lerp(Color3.new(0,0,0), 0.05))
+					}
+				end
+			end
+		end)
+	end
+
+	----------------------------------------------------------------
+	-- HEADER
+	----------------------------------------------------------------
+	page.BackgroundTransparency = 1
+	local header = Instance.new("Frame", page)
+	header.Size = UDim2.new(1, -16, 0, 56)
+	header.Position = UDim2.new(0, 8, 0, 8)
+	header.BackgroundTransparency = 1
+
+	local title = Instance.new("TextLabel", header)
+	title.BackgroundTransparency = 1
+	title.Text = "⚙️ Settings"
+	title.Font = Enum.Font.SourceSansBold
+	title.TextSize = 32
+	title.TextColor3 = Theme.Text
+	title.TextXAlignment = Enum.TextXAlignment.Center
+	title.Size = UDim2.new(1, 0, 1, 0)
+
+	----------------------------------------------------------------
+	-- BODY
+	----------------------------------------------------------------
+	local body = Instance.new("Frame", page)
+	body.Name = "Body"
+	body.Size = UDim2.new(0.70, 0, 1, -120)
+	body.Position = UDim2.new(0.15, 0, 0, 72)
+	body.BackgroundTransparency = 1
+
+	-- Categories Column
+	local catCol = Instance.new("Frame", body)
+	catCol.Size = UDim2.new(0.33, -4, 1, 0)
+	catCol.BackgroundTransparency = 1
+
+	local catList = Instance.new("ScrollingFrame", catCol)
+	catList.BackgroundTransparency = 1
+	catList.BorderSizePixel = 0
+	catList.Size = UDim2.new(1, 0, 1, 0)
+	catList.ScrollBarThickness = 6
+	local catLayout = Instance.new("UIListLayout", catList)
+	catLayout.Padding = UDim.new(0, 8)
+	catLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	catLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+		catList.CanvasSize = UDim2.new(0, 0, 0, catLayout.AbsoluteContentSize.Y + 8)
+	end)
+
+	-- Divider (accent)
+	local divider = Instance.new("Frame", body)
+	divider.BackgroundColor3 = Theme.Accent
+	divider.BorderSizePixel = 0
+	divider.Size = UDim2.new(0, 8, 1, 0)
+	divider.Position = UDim2.new(0.33, -4, 0, 0)
+	divider.BackgroundTransparency = 0.25
+
+	-- Options Column
+	local optCol = Instance.new("Frame", body)
+	optCol.Size = UDim2.new(0.67, -4, 1, 0)
+	optCol.Position = UDim2.new(0.33, 4, 0, 0)
+	optCol.BackgroundTransparency = 1
+
+	local optList = Instance.new("ScrollingFrame", optCol)
+	optList.BackgroundTransparency = 1
+	optList.BorderSizePixel = 0
+	optList.Size = UDim2.new(1, 0, 1, 0)
+	optList.ScrollBarThickness = 6
+	local optLayout = Instance.new("UIListLayout", optList)
+	optLayout.Padding = UDim.new(0, 6)
+	optLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	optLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+		optList.CanvasSize = UDim2.new(0, 0, 0, optLayout.AbsoluteContentSize.Y + 8)
+	end)
+
+	----------------------------------------------------------------
+	-- HELPERS
+	----------------------------------------------------------------
+	local function clearChildren(frame)
+		for _, c in ipairs(frame:GetChildren()) do
+			if c:IsA("GuiObject") then c:Destroy() end
+		end
+	end
+
+	local function buildThemeOptions()
+		clearChildren(optList)
+		local themes = {
+			{Label="🔵 Blue", Name="Blue"},
+			{Label="⚫ Black", Name="Black"},
+			{Label="🔴 Red", Name="Red"},
+		}
+
+		for _, th in ipairs(themes) do
+			local card = Instance.new("TextButton", optList)
+			card.Size = UDim2.new(1, 0, 0, 52)
+			card.BackgroundColor3 = Theme.Button
+			card.BorderSizePixel = 0
+			card.Text = th.Label
+			card.Font = Enum.Font.SourceSansBold
+			card.TextSize = 24
+			card.TextColor3 = Theme.Text
+			card:SetAttribute("ThemedCard", true)
+
+			local grad = Instance.new("UIGradient", card)
+			grad.Color = ColorSequence.new{
+				ColorSequenceKeypoint.new(0, Theme.Button:lerp(Color3.new(1,1,1), 0.05)),
+				ColorSequenceKeypoint.new(1, Theme.Button:lerp(Color3.new(0,0,0), 0.05))
+			}
+			grad.Rotation = 90
+			grad.Transparency = NumberSequence.new(0.05)
+
+			card.MouseButton1Click:Connect(function()
+				SaveSetting:FireServer("Theme", th.Name)
+				if applyTheme then applyTheme(th.Name) end
+			end)
+		end
+	end
+
+	local function refreshCategory(cat)
+		clearChildren(optList)
+		if cat == "theme" then
+			buildThemeOptions()
+		else
+			local msg = Instance.new("TextLabel", optList)
+			msg.Size = UDim2.new(1, 0, 0, 40)
+			msg.Text = ("Settings for '%s' coming soon..."):format(cat)
+			msg.Font = Enum.Font.SourceSans
+			msg.TextSize = 20
+			msg.TextColor3 = Theme.Text
+			msg.BackgroundTransparency = 1
+		end
+	end
+
+	----------------------------------------------------------------
+	-- Populate Categories
+	----------------------------------------------------------------
+	local categories = {
+		{Id="general", Name="General"},
+		{Id="theme", Name="Theme"},
+		{Id="controls", Name="Controls"},
+		{Id="audio", Name="Audio"},
+	}
+
+	for _, cat in ipairs(categories) do
+		local btn = Instance.new("TextButton", catList)
+		btn.Size = UDim2.new(1, 0, 0, 60)
+		btn.BackgroundColor3 = Theme.Button
+		btn.BorderSizePixel = 0
+		btn.Text = cat.Name
+		btn.Font = Enum.Font.SourceSansSemibold
+		btn.TextSize = 22
+		btn.TextColor3 = Theme.Text
+		btn:SetAttribute("ThemedCard", true)
+
+		local grad = Instance.new("UIGradient", btn)
+		grad.Color = ColorSequence.new{
+			ColorSequenceKeypoint.new(0, Theme.Button:lerp(Color3.new(1,1,1), 0.05)),
+			ColorSequenceKeypoint.new(1, Theme.Button:lerp(Color3.new(0,0,0), 0.05))
+		}
+		grad.Rotation = 90
+		grad.Transparency = NumberSequence.new(0.05)
+
+		btn.MouseButton1Click:Connect(function()
+			refreshCategory(cat.Id)
+			for _, other in ipairs(catList:GetChildren()) do
+				if other:IsA("TextButton") then
+					other.BackgroundColor3 = (other == btn) and Theme.Accent or Theme.Button
+				end
+			end
+		end)
+	end
+
+	refreshCategory("theme")
+end
+
+return Settings

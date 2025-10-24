@@ -1,0 +1,120 @@
+-- HouseService V1.0.0 (Baseline)
+--[[
+Purpose:
+- Spawns, tags, and manages each player's personal house.
+- Uses SessionManager + PermissionService for unified access control.
+- Handles auto cleanup and basic placement logic.
+- Ready for expansion into saving, upgrades, visitors, etc.
+
+Changelog:
+V1.0.0 - Initial functional baseline.
+]]
+
+----------------------------------------------------------------
+-- SERVICES & DEPENDENCIES
+----------------------------------------------------------------
+local Players = game:GetService("Players")
+local ServerStorage = game:GetService("ServerStorage")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local PermissionService = require(script.Parent.PermissionService)
+local SessionManager = require(script.Parent.SessionManager)
+
+----------------------------------------------------------------
+-- CONFIG
+----------------------------------------------------------------
+local HouseService = {}
+local PlayerHousesFolder = ServerStorage:WaitForChild("PlayerHouses")
+local PlayerPlots = workspace:WaitForChild("PlayerPlots") -- plots to place houses
+local ActiveHouses = {} -- [userId] = {House = Model, Plot = BasePart}
+
+----------------------------------------------------------------
+-- HELPERS
+----------------------------------------------------------------
+local function getFreePlot()
+	for _, plot in ipairs(PlayerPlots:GetChildren()) do
+		if not plot:GetAttribute("Occupied") then
+			plot:SetAttribute("Occupied", true)
+			return plot
+		end
+	end
+	return nil
+end
+
+local function placeHouseAtPlot(house, plot)
+	if not house or not plot then return end
+	local cf = plot.CFrame * CFrame.new(0, (plot.Size.Y / 2) + 0.05, 0)
+	house:PivotTo(cf)
+end
+
+----------------------------------------------------------------
+-- SPAWN HOUSE
+----------------------------------------------------------------
+function HouseService.SpawnHouse(plr)
+	if ActiveHouses[plr.UserId] then
+		warn(("House already exists for %s!"):format(plr.Name))
+		return ActiveHouses[plr.UserId].House
+	end
+
+	local template = PlayerHousesFolder:FindFirstChild("DefaultHouse")
+	if not template then
+		warn("⚠️ Missing 'DefaultHouse' in ServerStorage/PlayerHouses")
+		return nil
+	end
+
+	local clone = template:Clone()
+	clone.Name = plr.Name .. "_House"
+	clone.Parent = workspace
+
+	local plot = getFreePlot()
+	if not plot then
+		warn("⚠️ No free plots available for house placement")
+		clone:Destroy()
+		return nil
+	end
+
+	placeHouseAtPlot(clone, plot)
+	PermissionService.TagHouseRoot(clone, plr.UserId)
+	SessionManager.SetHouse(plr, clone)
+
+	ActiveHouses[plr.UserId] = { House = clone, Plot = plot }
+
+	print(("[HouseService] Spawned house for %s"):format(plr.Name))
+	return clone
+end
+
+----------------------------------------------------------------
+-- DESPAWN HOUSE
+----------------------------------------------------------------
+function HouseService.DespawnHouse(plr)
+	local record = ActiveHouses[plr.UserId]
+	if not record then return end
+
+	if record.House and record.House.Parent then
+		record.House:Destroy()
+	end
+	if record.Plot then
+		record.Plot:SetAttribute("Occupied", false)
+	end
+
+	ActiveHouses[plr.UserId] = nil
+	SessionManager.ClearSession(plr)
+
+	print(("[HouseService] Despawned house for %s"):format(plr.Name))
+end
+
+----------------------------------------------------------------
+-- PLAYER CONNECTIONS
+----------------------------------------------------------------
+Players.PlayerAdded:Connect(function(plr)
+	task.defer(function()
+		HouseService.SpawnHouse(plr)
+	end)
+end)
+
+Players.PlayerRemoving:Connect(function(plr)
+	HouseService.DespawnHouse(plr)
+end)
+
+----------------------------------------------------------------
+return HouseService

@@ -1,0 +1,303 @@
+-- Skills.lua V1.3.7 (Static Centered Layout + Restored XP Logic)
+--[[
+Changelog:
+-> Reuses persistent XP label/bar logic (from V1.3.5)
+-> Branch group centered and lowered (~60% down)
+-> No scroll; clean centered layout
+-> Joined branch flow, custom headers, dark inset dividers retained
+]]
+
+----------------------------------------------------------------
+-- SERVICES & MODULES
+----------------------------------------------------------------
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+
+local BuySkill = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("BuySkill")
+local ClientData = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("ClientData")
+local Config = require(ReplicatedStorage:WaitForChild("Config"))
+
+----------------------------------------------------------------
+-- VARS
+----------------------------------------------------------------
+local Skills = {}
+local clientData
+local _needsRefresh = false
+local _currentCategory = nil
+local xpBars = {}
+
+----------------------------------------------------------------
+-- MAIN SETUP
+----------------------------------------------------------------
+function Skills.Setup(page, Theme)
+	Theme = Theme or {}
+	Theme.Text = Theme.Text or Color3.fromRGB(235,235,235)
+	Theme.Accent = Theme.Accent or Color3.fromRGB(0,180,255)
+	Theme.BezelStroke = Theme.BezelStroke or Color3.fromRGB(80,80,80)
+	Theme.Button = Theme.Button or Color3.fromRGB(55,55,55)
+
+	for _, c in ipairs(page:GetChildren()) do c:Destroy() end
+	xpBars = {}
+
+	-- HEADER
+	local header = Instance.new("TextLabel", page)
+	header.Text = "Skill Points: 0"
+	header.Size = UDim2.new(0.6,0,0,28)
+	header.Position = UDim2.new(0,10,1,-32)
+	header.TextColor3 = Theme.Text
+	header.BackgroundTransparency = 1
+	header.TextXAlignment = Enum.TextXAlignment.Left
+	header.TextScaled = true
+
+	-- TAB BAR
+	local tabBar = Instance.new("Frame", page)
+	tabBar.Size = UDim2.new(1,0,0,40)
+	tabBar.Position = UDim2.new(0,0,0,10)
+	tabBar.BackgroundTransparency = 1
+	local tabList = Instance.new("UIListLayout", tabBar)
+	tabList.FillDirection = Enum.FillDirection.Horizontal
+	tabList.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	tabList.Padding = UDim.new(0,5)
+
+	-- TOOLTIP
+	local tooltip = Instance.new("TextLabel", page)
+	tooltip.Size = UDim2.new(0,220,0,70)
+	tooltip.BackgroundColor3 = Color3.fromRGB(25,25,25)
+	tooltip.TextColor3 = Color3.new(1,1,1)
+	tooltip.TextWrapped = true
+	tooltip.TextScaled = true
+	tooltip.BackgroundTransparency = 0.2
+	tooltip.Visible = false
+	tooltip.ZIndex = 10
+
+	-- XP BAR + LABEL (persistent, restored from V1.3.5)
+	local xpLabel = Instance.new("TextLabel", page)
+	xpLabel.Name = "XPLabel"
+	xpLabel.Size = UDim2.new(1,-20,0,24)
+	xpLabel.Position = UDim2.new(0,10,0,70)
+	xpLabel.BackgroundTransparency = 1
+	xpLabel.TextColor3 = Theme.Text
+	xpLabel.TextXAlignment = Enum.TextXAlignment.Left
+	xpLabel.TextSize = 16
+	xpLabel.Text = ""
+
+	local xpBar = Instance.new("Frame", page)
+	xpBar.Name = "XPBar"
+	xpBar.Size = UDim2.new(1,-20,0,14)
+	xpBar.Position   = UDim2.new(0,10,0,94)
+	xpBar.BackgroundColor3 = Theme.BezelStroke
+	xpBar:SetAttribute("ThemedCard",true)
+	local xpFill = Instance.new("Frame", xpBar)
+	xpFill.Name = "Fill"
+	xpFill.Size = UDim2.new(0,0,1,0)
+	xpFill.BackgroundColor3 = Theme.Accent
+	Instance.new("UICorner",xpBar).CornerRadius = UDim.new(0,8)
+	Instance.new("UICorner",xpFill).CornerRadius = UDim.new(0,8)
+
+	-- STATIC CONTENT AREA (centered lower on screen)
+	local skillsArea = Instance.new("Frame", page)
+	skillsArea.Name = "SkillsArea"
+	skillsArea.Size = UDim2.new(1,-20,0,500)
+	skillsArea.AnchorPoint = Vector2.new(0.5,0)
+	skillsArea.Position = UDim2.new(0.5,0,0.32,0)  -- was 0.60
+	skillsArea.BackgroundTransparency = 1
+	local listLayout = Instance.new("UIListLayout", skillsArea)
+	listLayout.FillDirection = Enum.FillDirection.Horizontal
+	listLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	listLayout.VerticalAlignment = Enum.VerticalAlignment.Top
+	listLayout.Padding = UDim.new(0,50)
+
+	----------------------------------------------------------------
+	-- CLIENT DATA LISTENER
+	----------------------------------------------------------------
+	ClientData.OnClientEvent:Connect(function(data)
+		clientData = data
+		header.Text = ("Skill Points: %d  |  Level: %d  |  $%d"):format(
+			data.SkillPoints or 0, data.Level or 1, data.Money or 0)
+		_needsRefresh = true
+	end)
+
+	----------------------------------------------------------------
+	-- REFRESH CATEGORY
+	----------------------------------------------------------------
+	local function refreshSkills(category)
+		_currentCategory = category
+		_needsRefresh = false
+		for _, c in ipairs(skillsArea:GetChildren()) do
+			if not c:IsA("UIListLayout") then c:Destroy() end
+		end
+
+		local skillData = (clientData and clientData.SkillXP and clientData.SkillXP[category]) or {Level=1,XP=0}
+		local catLvl, catXP = skillData.Level or 1, skillData.XP or 0
+		local goalXP = 50 + (catLvl-1)*25
+		local pct = math.clamp(catXP/goalXP,0,1)
+
+		-- XP update (reuse single bar/label)
+		xpLabel.Text = ("%s Lv.%d  %d / %d XP"):format(category,catLvl,catXP,goalXP)
+		TweenService:Create(xpFill,TweenInfo.new(0.35,Enum.EasingStyle.Quad,Enum.EasingDirection.Out),
+			{Size=UDim2.new(pct,0,1,0)}):Play()
+		xpBars[category] = {Fill=xpFill, LastPct=pct, Label=xpLabel, Cat=category}
+
+		------------------------------------------------------------
+		-- BRANCH GROUPING (by Row)
+		------------------------------------------------------------
+		local nodes = Config.SkillTree[category] or {}
+		local branches = {}
+		for _, node in ipairs(nodes) do
+			local key = tostring(node.Row or 0)
+			branches[key] = branches[key] or {}
+			table.insert(branches[key], node)
+		end
+
+		local branchKeys = {}
+		for key in pairs(branches) do table.insert(branchKeys, tonumber(key) or 0) end
+		table.sort(branchKeys, function(a,b) return a < b end)
+
+		for _, branchRow in ipairs(branchKeys) do
+			local list = branches[tostring(branchRow)]
+			table.sort(list, function(a,b) return (a.Tier or 0) < (b.Tier or 0) end)
+			local firstNode = list[1] or {}
+			local bName = firstNode.BranchName or "Unnamed Branch"
+			local bDesc = firstNode.BranchDesc or "No description provided."
+
+			-- BRANCH FRAME
+			local branchFrame = Instance.new("Frame", skillsArea)
+			branchFrame.Name = "Branch_"..branchRow
+			branchFrame.Size = UDim2.new(0,320,0,500)
+			branchFrame.BackgroundColor3 = Theme.Button
+			local stroke = Instance.new("UIStroke", branchFrame)
+			stroke.Thickness = 1
+			stroke.Color = Theme.Button:lerp(Color3.new(0,0,0), 0.3)
+
+			-- HEADER
+			local header = Instance.new("Frame", branchFrame)
+			header.Size = UDim2.new(1,0,0,60)
+			header.BackgroundColor3 = Theme.Button
+			header.BorderSizePixel = 0
+
+			local nameLabel = Instance.new("TextLabel", header)
+			nameLabel.Size = UDim2.new(1,-10,0,28)
+			nameLabel.Position = UDim2.new(0,5,0,2)
+			nameLabel.BackgroundTransparency = 1
+			nameLabel.TextColor3 = Theme.Accent
+			nameLabel.TextScaled = true
+			nameLabel.TextWrapped = true
+			nameLabel.Text = bName
+
+			local descLabel = Instance.new("TextLabel", header)
+			descLabel.Size = UDim2.new(1,-10,0,26)
+			descLabel.Position = UDim2.new(0,5,0,30)
+			descLabel.BackgroundTransparency = 1
+			descLabel.TextColor3 = Theme.Text
+			descLabel.TextScaled = true
+			descLabel.TextWrapped = true
+			descLabel.Text = bDesc
+
+			-- SKILL BUTTONS
+			local yCursor = 60
+			for i, node in ipairs(list) do
+				local owned = clientData and clientData.Skills and clientData.Skills[node.Id]
+				local parentUnlocked = not node.Parent or (clientData and clientData.Skills and clientData.Skills[node.Parent])
+
+				local btn = Instance.new("TextButton", branchFrame)
+				btn.Text = ("%s%s"):format(node.Name, owned and " ✓" or "")
+				btn.Size = UDim2.new(1,0,0,48)
+				btn.Position = UDim2.new(0,0,0,yCursor)
+				btn.TextColor3 = Theme.Text
+				btn.ZIndex = 2
+				btn.AutoButtonColor = not owned
+				btn.BorderSizePixel = 0
+				btn:SetAttribute("ThemedBtn",true)
+
+				if owned then btn.BackgroundColor3 = Color3.fromRGB(30,100,30)
+				elseif parentUnlocked then btn.BackgroundColor3 = Theme.Button
+				else btn.BackgroundColor3 = Color3.fromRGB(60,60,60) end
+
+				yCursor += 48
+
+				if i < #list then
+					local divider = Instance.new("Frame", branchFrame)
+					divider.Size = UDim2.new(1,-10,0,1)
+					divider.Position = UDim2.new(0,5,0,yCursor-0.5)
+					divider.BackgroundColor3 = Theme.Button:lerp(Color3.new(0,0,0),0.4)
+					divider.BackgroundTransparency = 0.5
+					divider.ZIndex = 5
+				end
+
+				btn.MouseButton1Click:Connect(function()
+					if not owned and parentUnlocked then
+						local ok, err = BuySkill:InvokeServer(node.Id)
+						if not ok then warn("Buy failed:", err) end
+						TweenService:Create(btn, TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out,0,true,0.05),
+							{Size=btn.Size+UDim2.new(0,10,0,5)}):Play()
+					end
+				end)
+
+				btn.MouseEnter:Connect(function()
+					tooltip.Text = ("%s\nCost: %d\n%s"):format(node.Name,node.Cost,node.Description or "No description")
+					tooltip.Position = UDim2.fromOffset(
+						btn.AbsolutePosition.X - page.AbsolutePosition.X + btn.AbsoluteSize.X + 10,
+						btn.AbsolutePosition.Y - page.AbsolutePosition.Y)
+					tooltip.Visible = true
+				end)
+				btn.MouseLeave:Connect(function() tooltip.Visible = false end)
+			end
+
+			branchFrame.Size = UDim2.new(0,320,0,yCursor)
+		end
+	end
+
+	----------------------------------------------------------------
+	-- BUILD CATEGORY TABS
+	----------------------------------------------------------------
+	local function buildTabs()
+		for _, c in ipairs(tabBar:GetChildren()) do if c:IsA("TextButton") then c:Destroy() end end
+		local first = true
+		for category, _ in pairs(Config.SkillTree) do
+			local tab = Instance.new("TextButton", tabBar)
+			tab.Text = category
+			tab.Size = UDim2.new(0,120,1.4,0)
+			tab.TextSize = 16
+			tab.BackgroundColor3 = Theme.Button
+			tab.TextColor3 = Theme.Text
+			tab:SetAttribute("ThemedBtn",true)
+			local stroke = Instance.new("UIStroke", tab)
+			stroke.Thickness = 2
+			stroke.Color = Theme.BezelStroke
+			stroke:SetAttribute("ThemedStroke",true)
+			tab.MouseButton1Click:Connect(function() refreshSkills(category) end)
+			if first then _currentCategory = category; refreshSkills(category); first=false end
+		end
+	end
+
+	----------------------------------------------------------------
+	-- LOOP: REFRESH & XP ANIMATION
+	----------------------------------------------------------------
+	RunService.Heartbeat:Connect(function()
+		if _needsRefresh and _currentCategory then
+			_needsRefresh = false
+			refreshSkills(_currentCategory)
+		end
+		if clientData and clientData.SkillXP then
+			for category, entry in pairs(xpBars) do
+				local skillData = clientData.SkillXP[category]
+				if skillData then
+					local lvl, xp = skillData.Level or 1, skillData.XP or 0
+					local goal = 50 + (lvl-1)*25
+					local newPct = math.clamp(xp/goal,0,1)
+					if math.abs(newPct-entry.LastPct) > 0.001 then
+						TweenService:Create(entry.Fill, TweenInfo.new(0.4, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+							{Size=UDim2.new(newPct,0,1,0)}):Play()
+						entry.LastPct = newPct
+						entry.Label.Text = ("%s Lv.%d  %d / %d XP"):format(category, lvl, xp, goal)
+					end
+				end
+			end
+		end
+	end)
+
+	buildTabs()
+end
+
+return Skills

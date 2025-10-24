@@ -1,0 +1,344 @@
+-- JobProgress V2.0.0 (Sub-Tasks • Back-Compat • Structured Client Payload)
+--[[-----------------------------------------------------------------
+Purpose:
+- Tracks per-room and total job completion with a 3-tier model:
+    Room -> Category (Cleaning/Painting/...) -> SubTasks (Trash/Dirt/Windows/...)
+- Backwards compatible with V1.1.0 category-only calls.
+- Emits structured updates to clients via Remotes.JobProgress.
+
+API:
+  JobProgress.Initialize(plr, roomData, jobName)
+  JobProgress.Add(plr, roomName, amount, category [, subTask]) -- subTask optional
+  JobProgress.SetTotal(plr, roomName, category, subTaskOrNil, total)
+  JobProgress.GetRoomProgress(plr, roomName)
+  JobProgress.GetTotalProgress(plr)
+  JobProgress.BuildData(plr)      -- server-side snapshot (rooms+totals only)
+  JobProgress.FireClient(plr)     -- sends full tree (incl. SubTasks) to client
+  JobProgress.Clear(plr)
+-------------------------------------------------------------------]]
+
+----------------------------------------------------------------
+-- SERVICES
+----------------------------------------------------------------
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+----------------------------------------------------------------
+-- REMOTES
+----------------------------------------------------------------
+local Remotes = ReplicatedStorage:WaitForChild("Remotes")
+local JobProgressEvent = Remotes:FindFirstChild("JobProgress") or Instance.new("RemoteEvent")
+JobProgressEvent.Name = "JobProgress"
+JobProgressEvent.Parent = Remotes
+
+----------------------------------------------------------------
+-- STATE
+----------------------------------------------------------------
+-- ActiveJobs[player.UserId] = {
+--   JobName = "...",
+--   Total = number,
+--   Completed = number,
+--   Rooms = {
+--     ["Kitchen"] = {
+--       Completed = number, Total = number,
+--       Cleaning = {
+--         Cleaned = number, Total = number,
+--         SubTasks = {
+--           Trash   = {Done = n, Total = n},
+--           Dirt    = {Done = n, Total = n},
+--           Windows = {Done = n, Total = n},
+--         }
+--       },
+--       Painting = { Cleaned = n, Total = n, SubTasks = {...} }
+--     }
+--   }
+-- }
+local ActiveJobs = {}
+local JobProgress = {}
+
+----------------------------------------------------------------
+-- INTERNAL HELPERS
+----------------------------------------------------------------
+local function getOrCreate(tbl, key, default)
+	local v = rawget(tbl, key)
+	if v == nil then
+		v = default
+		tbl[key] = v
+	end
+	return v
+end
+
+local function clampNonNeg(x) return (x < 0) and 0 or x end
+
+local function recalcCategory(catData)
+	-- If it has SubTasks, aggregate from them. Otherwise keep existing totals.
+	if catData.SubTasks and next(catData.SubTasks) then
+		local cleaned, total = 0, 0
+		for _, s in pairs(catData.SubTasks) do
+			cleaned += clampNonNeg(s.Done or 0)
+			total   += clampNonNeg(s.Total or 0)
+		end
+		catData.Cleaned = cleaned
+		catData.Total   = math.max(total, cleaned)
+	else
+		catData.Cleaned = clampNonNeg(catData.Cleaned or 0)
+		catData.Total   = clampNonNeg(catData.Total or 0)
+		if catData.Total < catData.Cleaned then
+			catData.Total = catData.Cleaned
+		end
+	end
+end
+
+local function recalcRoom(jobData, roomName)
+	local room = jobData.Rooms[roomName]; if not room then return end
+	local roomCompleted, roomTotal = 0, 0
+	for k, v in pairs(room) do
+		if type(v) == "table" and v.Cleaned ~= nil and v.Total ~= nil then
+			roomCompleted += clampNonNeg(v.Cleaned)
+			roomTotal     += clampNonNeg(v.Total)
+		end
+	end
+	room.Completed = roomCompleted
+	room.Total     = roomTotal
+end
+
+local function recalcJob(jobData)
+	local allCompleted, allTotal = 0, 0
+	for _, room in pairs(jobData.Rooms) do
+		allCompleted += clampNonNeg(room.Completed or 0)
+		allTotal     += clampNonNeg(room.Total or 0)
+	end
+	jobData.Completed = allCompleted
+	jobData.Total     = allTotal
+end
+
+local function fireClient(plr)
+	local data = ActiveJobs[plr.UserId]
+	if not data then return end
+
+	-- Build structured payload including SubTasks when present
+	local send = {
+		JobName = data.JobName or "Active Job",
+		Totals  = { Cleaned = 0, Total = 0 },
+		Rooms   = {}
+	}
+
+	for roomName, roomInfo in pairs(data.Rooms or {}) do
+		local roomCopy = { Completed = roomInfo.Completed or 0, Total = roomInfo.Total or 0 }
+
+		for catName, catData in pairs(roomInfo) do
+			if type(catData) == "table" and catData.Total ~= nil then
+				local catCopy = {
+					Cleaned = catData.Cleaned or 0,
+					Total   = catData.Total or 0
+				}
+				if catData.SubTasks and next(catData.SubTasks) then
+					local subs = {}
+					for subName, sub in pairs(catData.SubTasks) do
+						subs[subName] = { Done = clampNonNeg(sub.Done or 0), Total = clampNonNeg(sub.Total or 0) }
+					end
+					catCopy.SubTasks = subs
+				end
+				roomCopy[catName] = catCopy
+
+				send.Totals.Cleaned += catCopy.Cleaned
+				send.Totals.Total   += catCopy.Total
+			end
+		end
+
+		-- legacy fallback (flat room with only Completed/Total)
+		if next(roomCopy) == nil and roomInfo.Total then
+			roomCopy.Cleaning = { Cleaned = roomInfo.Completed or 0, Total = roomInfo.Total }
+			send.Totals.Cleaned += roomInfo.Completed or 0
+			send.Totals.Total   += roomInfo.Total or 0
+		end
+
+		send.Rooms[roomName] = roomCopy
+	end
+
+	JobProgressEvent:FireClient(plr, send)
+end
+
+----------------------------------------------------------------
+-- API
+----------------------------------------------------------------
+
+-- roomData can be legacy or structured. We normalize to our schema.
+function JobProgress.Initialize(plr, roomData, jobName)
+	roomData = roomData or {}
+	local structuredRooms = {}
+
+	-- Parse initial roomData into structuredRooms
+	for roomName, rInfo in pairs(roomData) do
+		local roomEntry = {Completed = 0, Total = 0}
+
+		if typeof(rInfo) == "number" then
+			-- Legacy: a single total number for the room (assume Cleaning)
+			roomEntry.Cleaning = {Cleaned = 0, Total = rInfo, SubTasks = nil}
+			roomEntry.Total += rInfo
+
+		elseif typeof(rInfo) == "table" then
+			-- Structured categories
+			for catName, catDef in pairs(rInfo) do
+				if typeof(catDef) == "table" then
+					local catEntry = {Cleaned = 0, Total = 0, SubTasks = nil}
+
+					-- Support nested subtasks if provided by placement
+					if catDef.SubTasks and typeof(catDef.SubTasks) == "table" then
+						catEntry.SubTasks = {}
+						for subName, subDef in pairs(catDef.SubTasks) do
+							catEntry.SubTasks[subName] = {
+								Done  = clampNonNeg(subDef.Done or 0),
+								Total = clampNonNeg(subDef.Total or 0),
+							}
+						end
+					end
+
+					-- Optional category-level total seed
+					if catDef.Total then catEntry.Total = clampNonNeg(catDef.Total) end
+
+					-- Aggregate to final Cleaned/Total
+					recalcCategory(catEntry)
+
+					roomEntry[catName] = catEntry
+				end
+			end
+		end
+
+		-- Finalize room roll-up
+		recalcRoom({Rooms = {[roomName]=roomEntry}}, roomName)
+		structuredRooms[roomName] = roomEntry
+	end
+
+	ActiveJobs[plr.UserId] = {
+		JobName  = jobName or "Active Job",
+		Total    = 0,
+		Completed= 0,
+		Rooms    = structuredRooms,
+	}
+
+	-- finalize job totals + push
+	recalcJob(ActiveJobs[plr.UserId])
+	fireClient(plr)
+end
+
+-- Back-compat + sub-task aware:
+-- old: JobProgress.Add(plr, roomName, amount, category)
+-- new: JobProgress.Add(plr, roomName, amount, category, subTask)
+function JobProgress.Add(plr, roomName, amount, category, subTask)
+	category = category or "Cleaning"
+	amount   = amount or 1
+
+	local data = ActiveJobs[plr.UserId]; if not data then return end
+
+	-- ensure room + category exist
+	local room = getOrCreate(data.Rooms, roomName, {Completed=0, Total=0})
+	local cat  = getOrCreate(room, category, {Cleaned=0, Total=0, SubTasks=nil})
+
+	-- If a subTask is specified and exists, increment it; else increment category directly
+	if subTask ~= nil then
+		if not cat.SubTasks then cat.SubTasks = {} end
+		local sub = getOrCreate(cat.SubTasks, subTask, {Done=0, Total=0})
+		sub.Done = clampNonNeg((sub.Done or 0) + amount)
+	else
+		cat.Cleaned = clampNonNeg((cat.Cleaned or 0) + amount)
+	end
+
+	-- Recalc category from subtasks if present; otherwise ensure totals sane
+	recalcCategory(cat)
+
+	-- Re-roll room & job totals
+	recalcRoom(data, roomName)
+	recalcJob(data)
+
+	-- Send to client
+	fireClient(plr)
+end
+
+-- Define totals at either category level or sub-task level
+-- Usage:
+--  JobProgress.SetTotal(plr, "Hallway", "Cleaning", "Trash", 5)
+--  JobProgress.SetTotal(plr, "Hallway", "Cleaning", nil, 12) -- category-level total
+function JobProgress.SetTotal(plr, roomName, category, subTask, total)
+	local data = ActiveJobs[plr.UserId]; if not data then return end
+	total = clampNonNeg(total or 0)
+
+	local room = getOrCreate(data.Rooms, roomName, {Completed=0, Total=0})
+	local cat  = getOrCreate(room, category, {Cleaned=0, Total=0, SubTasks=nil})
+
+	if subTask ~= nil then
+		if not cat.SubTasks then cat.SubTasks = {} end
+		local sub = getOrCreate(cat.SubTasks, subTask, {Done=0, Total=0})
+		sub.Total = total
+	else
+		cat.Total = total
+	end
+
+	recalcCategory(cat)
+	recalcRoom(data, roomName)
+	recalcJob(data)
+
+	-- Usually called during placement; push is still safe:
+	fireClient(plr)
+end
+
+----------------------------------------------------------------
+-- GET ROOM + TOTAL PROGRESS
+----------------------------------------------------------------
+function JobProgress.GetRoomProgress(plr, roomName)
+	local data = ActiveJobs[plr.UserId]
+	if not data or not data.Rooms[roomName] then return 0 end
+	local room = data.Rooms[roomName]
+	return (room.Total > 0) and ((room.Completed / room.Total) * 100) or 0
+end
+
+function JobProgress.GetTotalProgress(plr)
+	local data = ActiveJobs[plr.UserId]
+	if not data or data.Total == 0 then return 0 end
+	return (data.Completed / data.Total) * 100
+end
+
+----------------------------------------------------------------
+-- STRUCTURED GETTER (used by sendJobProgress)
+----------------------------------------------------------------
+function JobProgress.BuildData(plr)
+	local data = ActiveJobs[plr.UserId]
+	if not data then return {Rooms={}, Totals={Cleaned=0,Total=0}} end
+
+	local result = { Rooms = {}, Totals = {Cleaned = data.Completed, Total = data.Total} }
+
+	for roomName, r in pairs(data.Rooms) do
+		result.Rooms[roomName] = {
+			Completed = r.Completed or 0,
+			Total = r.Total or 0,
+		}
+	end
+
+	return result
+end
+
+----------------------------------------------------------------
+-- CLEAR
+----------------------------------------------------------------
+function JobProgress.Clear(plr)
+	ActiveJobs[plr.UserId] = nil
+end
+
+----------------------------------------------------------------
+-- CLIENT UPDATES (structured + SubTask aware)
+----------------------------------------------------------------
+function JobProgress.FireClient(plr)
+	fireClient(plr)
+end
+
+----------------------------------------------------------------
+-- REMOTE DEBUGGER (temporary)
+----------------------------------------------------------------
+local debugEvent = ReplicatedStorage:FindFirstChild("PrintJobDebug")
+if not debugEvent then
+	debugEvent = Instance.new("RemoteEvent")
+	debugEvent.Name = "PrintJobDebug"
+	debugEvent.Parent = ReplicatedStorage
+end
+
+----------------------------------------------------------------
+return JobProgress

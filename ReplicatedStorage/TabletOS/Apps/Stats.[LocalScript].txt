@@ -1,0 +1,92 @@
+-- Stats V1.1.1 (Theme-Bound Update)
+--[[ 
+Changelog
+-> Added Theme auto-binding (ThemedBtn / ThemedCard / ThemedStroke tags)
+-> Unified with TabletOS applyTheme() fade recolor system
+-> Removed duplicate ClientData connection
+]]
+
+local ReplicatedStorage=game:GetService("ReplicatedStorage")
+local TweenService=game:GetService("TweenService")
+local ClientData=ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("ClientData")
+
+local Stats={}
+
+function Stats.Setup(page,Theme)
+	for _,c in ipairs(page:GetChildren()) do c:Destroy() end
+
+	----------------------------------------------------------------
+	-- HEADER
+	----------------------------------------------------------------
+	local header=Instance.new("TextLabel",page)
+	header.Text="📊 Player Stats"; header.Size=UDim2.new(1,0,0,40); header.Position=UDim2.new(0,0,0,5)
+	header.Font=Enum.Font.SourceSansBold; header.TextSize=26
+	header.TextColor3=Theme.Text; header.BackgroundTransparency=1
+	header.TextXAlignment=Enum.TextXAlignment.Center
+
+	----------------------------------------------------------------
+	-- MONEY + LEVEL CARDS
+	----------------------------------------------------------------
+	local moneyCard=Instance.new("Frame",page)
+	moneyCard.Size=UDim2.new(0.45,-15,0,60); moneyCard.Position=UDim2.new(0,10,0,55)
+	moneyCard.BackgroundColor3=Theme.Button; moneyCard:SetAttribute("ThemedCard",true)
+	Instance.new("UICorner",moneyCard).CornerRadius=UDim.new(0,12)
+	local moneyStroke=Instance.new("UIStroke",moneyCard); moneyStroke.Thickness=1; moneyStroke.Color=Theme.BezelStroke
+	moneyStroke:SetAttribute("ThemedStroke",true)
+	local moneyLabel=Instance.new("TextLabel",moneyCard)
+	moneyLabel.Size=UDim2.new(1,0,1,0); moneyLabel.BackgroundTransparency=1
+	moneyLabel.Text="💰 $0"; moneyLabel.Font=Enum.Font.SourceSansBold; moneyLabel.TextScaled=true
+	moneyLabel.TextColor3=Theme.Warning
+
+	local levelCard=moneyCard:Clone(); levelCard.Position=UDim2.new(0.55,5,0,55); levelCard.Parent=page
+	local levelLabel=levelCard:FindFirstChildOfClass("TextLabel")
+	levelLabel.Text="⭐ Level 1"; levelLabel.TextColor3=Theme.Success
+
+	----------------------------------------------------------------
+	-- XP BAR
+	----------------------------------------------------------------
+	local xpBar=Instance.new("Frame",page)
+	xpBar.Size=UDim2.new(1,-20,0,30); xpBar.Position=UDim2.new(0,10,0,130)
+	xpBar.BackgroundColor3=Theme.Button; xpBar:SetAttribute("ThemedCard",true)
+	Instance.new("UICorner",xpBar).CornerRadius=UDim.new(0,12)
+	local xpStroke=Instance.new("UIStroke",xpBar); xpStroke.Thickness=1; xpStroke.Color=Theme.BezelStroke
+	xpStroke:SetAttribute("ThemedStroke",true)
+
+	local xpFill=Instance.new("Frame",xpBar)
+	xpFill.Size=UDim2.new(0,0,1,0); xpFill.BackgroundColor3=Theme.Accent
+	Instance.new("UICorner",xpFill).CornerRadius=UDim.new(0,12)
+	local xpText=Instance.new("TextLabel",xpBar)
+	xpText.Size=UDim2.new(1,0,1,0); xpText.BackgroundTransparency=1
+	xpText.Font=Enum.Font.SourceSansBold; xpText.TextScaled=true
+	xpText.TextColor3=Theme.Text; xpText.Text="0 / 0 XP"
+
+	----------------------------------------------------------------
+	-- JOBS COMPLETED CARD
+	----------------------------------------------------------------
+	local jobsCard=Instance.new("Frame",page)
+	jobsCard.Size=UDim2.new(1,-20,0,60); jobsCard.Position=UDim2.new(0,10,0,175)
+	jobsCard.BackgroundColor3=Theme.Button; jobsCard:SetAttribute("ThemedCard",true)
+	Instance.new("UICorner",jobsCard).CornerRadius=UDim.new(0,12)
+	local jobsStroke=Instance.new("UIStroke",jobsCard); jobsStroke.Thickness=1; jobsStroke.Color=Theme.BezelStroke
+	jobsStroke:SetAttribute("ThemedStroke",true)
+	local jobsLabel=Instance.new("TextLabel",jobsCard)
+	jobsLabel.Size=UDim2.new(1,0,1,0); jobsLabel.BackgroundTransparency=1
+	jobsLabel.Font=Enum.Font.SourceSansBold; jobsLabel.TextScaled=true
+	jobsLabel.TextColor3=Theme.Text; jobsLabel.Text="🧹 Jobs Completed: 0"
+
+	----------------------------------------------------------------
+	-- DATA LISTENER
+	----------------------------------------------------------------
+	ClientData.OnClientEvent:Connect(function(data)
+		if not data then return end
+		moneyLabel.Text=("💰 $%d"):format(data.Money or 0)
+		levelLabel.Text=("⭐ Level %d"):format(data.Level or 1)
+		local xp=data.XP or 0; local level=data.Level or 1
+		local needed=100+(level-1)*75; local pct=math.clamp(xp/needed,0,1)
+		TweenService:Create(xpFill,TweenInfo.new(0.4,Enum.EasingStyle.Quad,Enum.EasingDirection.Out),{Size=UDim2.new(pct,0,1,0)}):Play()
+		xpText.Text=("%d / %d XP"):format(xp,needed)
+		jobsLabel.Text=("🧹 Jobs Completed: %d"):format(data.JobsCompleted or 0)
+	end)
+end
+
+return Stats

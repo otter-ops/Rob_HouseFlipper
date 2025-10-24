@@ -1,0 +1,582 @@
+-- JobTracker V1.4.0 (Room-Aware Filtering • Phase 1)
+--[[----------------------------------------------------------
+Adds room-detection filtering. The tracker now listens to 
+Remotes.CurrentRoomChanged and only displays tasks for the 
+current room. Smooth fade transitions are included.
+----------------------------------------------------------------]]
+--[[ 
+Features:
+• Right-side floating HUD (House Flipper style)
+• Auto-stacked layout: Active Job box + Overall Progress box
+• Uses TabletOS theme (for Active Job), grey for Overall box
+• Smooth slide-in/out from right edge
+• Scalable on mobile & desktop
+• Per-room and per-task percentage display
+• Simple API:
+    JobTracker.Update(jobData)
+    JobTracker.Clear()
+]]
+
+----------------------------------------------------------------
+-- SERVICES
+----------------------------------------------------------------
+local TweenService = game:GetService("TweenService")
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
+local Remotes = ReplicatedStorage:WaitForChild("Remotes")
+local RoomChangedEvent = Remotes:FindFirstChild("CurrentRoomChanged")
+
+local player = Players.LocalPlayer
+local gui = player:WaitForChild("PlayerGui")
+
+----------------------------------------------------------------
+-- MODULE
+----------------------------------------------------------------
+local JobTracker = {}
+local ui, hudContainer, mainFrame, totalBox = nil, nil, nil, nil
+local totalFillExt, totalPctLbl = nil, nil
+local roomList, titleLabel = nil, nil
+local visible, animating = false, false
+local currentRoom = nil
+local RoomsData = {}
+local RenderCurrentRoom
+
+----------------------------------------------------------------
+-- THEME
+----------------------------------------------------------------
+local defaultTheme = {
+	Background = Color3.fromRGB(35,35,35),
+	Text = Color3.fromRGB(245,245,245),
+	Success = Color3.fromRGB(50,200,100),
+	Warning = Color3.fromRGB(200,120,50),
+}
+
+-- Fixed Blue Theme for JobTracker
+local function getTheme()
+	return {
+		Background = Color3.fromRGB(70,110,180),
+		Glass       = Color3.fromRGB(50, 80, 140),
+		Button      = Color3.fromRGB(70, 110, 180),
+		Text        = Color3.fromRGB(235, 235, 255),
+		BezelStroke = Color3.fromRGB(80, 100, 160),
+		Success     = Color3.fromRGB(0, 200, 255),
+		Warning     = Color3.fromRGB(255, 120, 120)
+	}
+end
+
+----------------------------------------------------------------
+-- UI CREATION
+----------------------------------------------------------------
+local function createUI(theme)
+	if ui then return ui end
+	theme = theme or getTheme()
+
+	ui = Instance.new("ScreenGui")
+	ui.Name = "JobTrackerUI"
+	ui.ResetOnSpawn = false
+	ui.IgnoreGuiInset = true
+	ui.ScreenInsets = Enum.ScreenInsets.None
+	ui.DisplayOrder = 10000
+	ui.Parent = gui
+
+	----------------------------------------------------------------
+	-- 📱 Global UIScale
+	----------------------------------------------------------------
+	local scale = Instance.new("UIScale")
+	scale.Name = "GlobalScale"
+	scale.Parent = ui
+	local function updateScale()
+		local v = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize
+		if v then scale.Scale = math.clamp(v.X / 1920, 0.7, 1.25) end
+	end
+	if workspace.CurrentCamera then
+		updateScale()
+		workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale)
+	end
+
+	----------------------------------------------------------------
+	-- Safe padding (for phones)
+	----------------------------------------------------------------
+	local safePad = 0
+	pcall(function()
+		local plat = UserInputService:GetPlatform()
+		if plat == Enum.Platform.IOS or plat == Enum.Platform.Android then
+			safePad = 30
+		end
+	end)
+
+	----------------------------------------------------------------
+	-- MAIN CONTAINER (flush to right edge)
+	----------------------------------------------------------------
+	hudContainer = Instance.new("Frame")
+	hudContainer.Name = "HUDContainer"
+	hudContainer.BackgroundTransparency = 1
+	hudContainer.Size = UDim2.new(0, 360, 1, 0)
+	hudContainer.AnchorPoint = Vector2.new(1, 0)
+	hudContainer.Position = UDim2.new(1, 0, 0, 180 + safePad)
+	hudContainer.Parent = ui
+
+	local listLayout = Instance.new("UIListLayout")
+	listLayout.FillDirection = Enum.FillDirection.Vertical
+	listLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
+	listLayout.VerticalAlignment = Enum.VerticalAlignment.Top
+	listLayout.Padding = UDim.new(0, 8)
+	listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	listLayout.Parent = hudContainer
+
+	----------------------------------------------------------------
+	-- ACTIVE JOB FRAME
+	----------------------------------------------------------------
+	mainFrame = Instance.new("Frame")
+	mainFrame.Name = "Main"
+	mainFrame.BackgroundColor3 = theme.Background or Color3.fromRGB(35,35,35)
+	mainFrame.BorderSizePixel = 0
+	mainFrame.Size = UDim2.new(1, 0, 0, 0)
+	mainFrame.AutomaticSize = Enum.AutomaticSize.Y
+	mainFrame.LayoutOrder = 1
+	mainFrame.Parent = hudContainer
+
+	-- 🔹 Divider line under title
+	local divider = Instance.new("Frame")
+	divider.Size = UDim2.new(1, -20, 0, 1)
+	divider.Position = UDim2.new(0, 10, 0, 46)
+	divider.BackgroundColor3 = theme.BezelStroke or Color3.fromRGB(80, 80, 80)
+	divider.BackgroundTransparency = 0.4
+	divider.BorderSizePixel = 0
+	divider.ZIndex = 2
+	divider.Parent = mainFrame
+
+	titleLabel = Instance.new("TextLabel")
+	titleLabel.Size = UDim2.new(1, -20, 0, 36)
+	titleLabel.Position = UDim2.new(0, 10, 0, 10)
+	titleLabel.BackgroundTransparency = 1
+	titleLabel.TextColor3 = theme.Text or Color3.fromRGB(235,235,235)
+	titleLabel.Text = "No Active Job"
+	titleLabel.Font = Enum.Font.SourceSansBold
+	titleLabel.TextScaled = true
+	titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+	titleLabel.Parent = mainFrame
+
+	roomList = Instance.new("Frame")
+	roomList.Name = "Rooms"
+	roomList.Size = UDim2.new(1, -20, 1, -50)
+	roomList.Position = UDim2.new(0, 10, 0, 50)
+	roomList.BackgroundTransparency = 1
+	roomList.AutomaticSize = Enum.AutomaticSize.Y
+	roomList.Parent = mainFrame
+
+	local listLayoutRooms = Instance.new("UIListLayout", roomList)
+	listLayoutRooms.Padding = UDim.new(0, 5)
+	listLayoutRooms.SortOrder = Enum.SortOrder.LayoutOrder
+
+	----------------------------------------------------------------
+	-- OVERALL PROGRESS BOX
+	----------------------------------------------------------------
+	totalBox = Instance.new("Frame")
+	totalBox.Name = "TotalBox"
+	totalBox.BackgroundColor3 = Color3.fromRGB(55,55,55)
+	totalBox.BorderSizePixel = 0
+	totalBox.Size = UDim2.new(1, 0, 0, 92)
+	totalBox.LayoutOrder = 2
+	totalBox.Visible = false
+	totalBox.Parent = hudContainer
+
+	local header = Instance.new("TextLabel")
+	header.BackgroundTransparency = 1
+	header.Size = UDim2.new(1, -100, 0, 32)
+	header.Position = UDim2.new(0, 14, 0, 10)
+	header.Font = Enum.Font.SourceSansBold
+	header.TextColor3 = Color3.fromRGB(230,230,230)
+	header.TextScaled = true
+	header.TextXAlignment = Enum.TextXAlignment.Left
+	header.Text = "Overall Progress"
+	header.Parent = totalBox
+
+	totalPctLbl = Instance.new("TextLabel")
+	totalPctLbl.BackgroundTransparency = 1
+	totalPctLbl.Size = UDim2.new(0, 80, 0, 32)
+	totalPctLbl.Position = UDim2.new(1, -88, 0, 10)
+	totalPctLbl.Font = Enum.Font.SourceSansBold
+	totalPctLbl.TextColor3 = Color3.fromRGB(230,230,230)
+	totalPctLbl.TextScaled = true
+	totalPctLbl.TextXAlignment = Enum.TextXAlignment.Right
+	totalPctLbl.Text = "0%"
+	totalPctLbl.Parent = totalBox
+
+	local barBG = Instance.new("Frame")
+	barBG.Size = UDim2.new(1, -28, 0, 16)
+	barBG.Position = UDim2.new(0, 14, 0, 52)
+	barBG.BackgroundColor3 = Color3.fromRGB(70,70,70)
+	barBG.BorderSizePixel = 0
+	barBG.Parent = totalBox
+
+	totalFillExt = Instance.new("Frame")
+	totalFillExt.BackgroundColor3 = theme.Success or Color3.fromRGB(0,200,0)
+	totalFillExt.BorderSizePixel = 0
+	totalFillExt.Size = UDim2.new(0, 0, 1, 0)
+	totalFillExt.Parent = barBG
+	
+	-- Gradient fade overlay (Right → Left)
+	local function applyGradient(frame)
+		local grad = Instance.new("UIGradient")
+		grad.Name = "FadeGradient"
+		grad.Color = ColorSequence.new{
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(255,255,255)), -- Left
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(160,160,160))  -- Right edge tint
+		}
+		grad.Transparency = NumberSequence.new{
+			NumberSequenceKeypoint.new(0, 0.30),  -- more visible on left
+			NumberSequenceKeypoint.new(0.75, 0),
+			NumberSequenceKeypoint.new(1, 0)    -- fade to transparent on right
+		}
+		grad.Rotation = 0
+		grad.Parent = frame
+	end
+
+	-- Apply to both main job box and total box
+	applyGradient(mainFrame)
+	applyGradient(totalBox)
+
+	mainFrame.Visible = false
+	totalBox.Visible = false
+
+	task.defer(function()
+		local cam = workspace.CurrentCamera
+		if not cam then return end
+		local screenW   = cam.ViewportSize.X
+		local rightEdge = hudContainer.AbsolutePosition.X + hudContainer.AbsoluteSize.X
+		print(("[JobTracker] right-edge gap = %d px"):format(math.floor(screenW - rightEdge + 0.5)))
+	end)
+
+	return ui
+end
+
+----------------------------------------------------------------
+-- SLIDE ANIMATION
+----------------------------------------------------------------
+local function slideIn()
+	if animating or not hudContainer then return end
+	animating = true
+	mainFrame.Visible = true
+	totalBox.Visible = true
+
+	local startPos = UDim2.new(1, 360, hudContainer.Position.Y.Scale, hudContainer.Position.Y.Offset)
+	hudContainer.Position = startPos
+
+	local goal = UDim2.new(1, 0, 0, hudContainer.Position.Y.Offset)
+	TweenService:Create(hudContainer, TweenInfo.new(0.4, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+		{ Position = goal }):Play()
+
+	task.delay(0.45, function() animating = false end)
+end
+
+local function slideOut()
+	if animating or not hudContainer then return end
+	animating = true
+	local off = UDim2.new(1, 360, hudContainer.Position.Y.Scale, hudContainer.Position.Y.Offset)
+	local t = TweenService:Create(hudContainer, TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+		{ Position = off })
+	t:Play()
+	t.Completed:Connect(function()
+		mainFrame.Visible = false
+		totalBox.Visible = false
+		animating = false
+		visible = false
+	end)
+end
+
+----------------------------------------------------------------
+-- Render only the current room’s tasks (Phase 2 – Category Filtering)
+----------------------------------------------------------------
+RenderCurrentRoom = function(theme)
+	local container = roomList
+	if not container then return end
+
+	-- Clear previous cards
+	for _, child in ipairs(container:GetChildren()) do
+		if child:IsA("Frame") or child:IsA("TextLabel") then
+			child:Destroy()
+		end
+	end
+
+	local roomData = currentRoom and RoomsData[currentRoom] or nil
+
+	----------------------------------------------------------------
+	-- 🏷️ Update header title
+	----------------------------------------------------------------
+	if titleLabel then
+		if not currentRoom or currentRoom == "" then
+			titleLabel.Text = "No Room"
+		else
+			titleLabel.Text = currentRoom
+		end
+	end
+
+	----------------------------------------------------------------
+	-- 🟢 Handle no tasks or fully complete room
+	----------------------------------------------------------------
+	if not roomData or next(roomData) == nil then
+		mainFrame.BackgroundColor3 = theme.Success
+		return
+	end
+
+	local isComplete = false
+	if roomData.Completed and roomData.Total and roomData.Total > 0 then
+		isComplete = roomData.Completed >= roomData.Total
+	end
+
+	if isComplete then
+		TweenService:Create(
+			mainFrame,
+			TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+			{BackgroundColor3 = theme.Success}
+		):Play()
+		return
+	else
+		mainFrame.BackgroundColor3 = theme.Background
+	end
+
+	----------------------------------------------------------------
+	-- Build category + sub-task cards (skip category if subtasks exist)
+	----------------------------------------------------------------
+	for category, info in pairs(roomData) do
+		if category ~= "Completed" and category ~= "Total" and type(info) == "table" then
+			local hasSubs = (info.SubTasks and next(info.SubTasks)) and true or false
+
+			-- 🔸 Render sub-tasks if they exist
+			if hasSubs then
+				for subName, subInfo in pairs(info.SubTasks) do
+					local subCleaned = subInfo.Done or 0
+					local subTotal   = subInfo.Total or 0
+					local subCard = Instance.new("Frame")
+					subCard.Name = subName
+					subCard.Size = UDim2.new(1, -20, 0, 36)
+					subCard.Position = UDim2.new(0, 10, 0, 0)
+					subCard.BackgroundColor3 = theme.Button
+					subCard.BackgroundTransparency = 0.25
+					subCard.BorderSizePixel = 0
+					subCard.Parent = container
+
+					local subTxt = Instance.new("TextLabel")
+					subTxt.Size = UDim2.new(1, -20, 1, 0)
+					subTxt.Position = UDim2.new(0, 10, 0, 0)
+					subTxt.BackgroundTransparency = 1
+					subTxt.Font = Enum.Font.Gotham
+					subTxt.TextSize = 17
+					subTxt.TextColor3 = theme.Text
+					subTxt.TextXAlignment = Enum.TextXAlignment.Left
+					subTxt.Text = string.format(" • %s  %d / %d", subName, subCleaned, subTotal)
+					subTxt.Parent = subCard
+				end
+
+				-- 🔹 Otherwise render as normal category (no subtasks)
+			else
+				local cleaned = info.Cleaned or info.Done or 0
+				local total   = info.Total or 0
+
+				local card = Instance.new("Frame")
+				card.Name = category
+				card.Size = UDim2.new(1, 0, 0, 42)
+				card.BackgroundColor3 = theme.Button
+				card.BackgroundTransparency = 0.1
+				card.BorderSizePixel = 0
+				card.Parent = container
+
+				local txt = Instance.new("TextLabel")
+				txt.Size = UDim2.new(1, -16, 1, 0)
+				txt.Position = UDim2.new(0, 8, 0, 0)
+				txt.BackgroundTransparency = 1
+				txt.Font = Enum.Font.Gotham
+				txt.TextSize = 18
+				txt.TextColor3 = theme.Text
+				txt.TextXAlignment = Enum.TextXAlignment.Left
+				txt.Text = string.format("%s  %d / %d", category, cleaned, total)
+				txt.Parent = card
+			end
+		end
+	end
+end
+
+
+----------------------------------------------------------------
+-- UPDATE (Structured Mode)
+----------------------------------------------------------------
+
+-- cache of fully-complete categories, per room
+local completedCache = {}
+function JobTracker.Update(data)
+	if data.Rooms then
+		for roomName, roomData in pairs(data.Rooms) do
+			RoomsData[roomName] = roomData
+		end
+	else
+		print("[JobTracker] ⚠️ No data.Rooms in update packet")
+	end
+	local theme = getTheme()
+	createUI(theme)
+
+	-- 🩹 Restore overall progress box visibility if hidden
+	if totalBox and not totalBox.Visible then
+		totalBox.Visible = true
+		totalBox.BackgroundTransparency = 0
+	end
+
+	-- ✅ cache of fully-complete categories, per room (persistent across updates)
+	JobTracker._completedCache = JobTracker._completedCache or {}
+	local completedCache = JobTracker._completedCache
+
+	if type(data) == "table" and data[1] and data[1].Rooms then
+		data = data[1]
+	end
+
+	-- Refresh theme colors on update
+	if mainFrame then
+		mainFrame.BackgroundColor3 = theme.Background or Color3.fromRGB(35,35,35)
+	end
+	if titleLabel then
+		titleLabel.TextColor3 = theme.Text or Color3.fromRGB(235,235,235)
+	end
+
+	if not visible then
+		slideIn()
+		visible = true
+	end
+
+	if type(data) == "table" and data.Rooms then
+		-- Header text
+		if data.JobName and data.JobName ~= "Active Job" then
+			titleLabel.Text = "Active Job: " .. data.JobName
+		else
+			titleLabel.Text = "Active Job"
+		end
+
+		-- Clear current list (we’ll re-render using the room filter)
+		for _, c in ipairs(roomList:GetChildren()) do
+			if c:IsA("Frame") or c:IsA("TextLabel") then
+				c:Destroy()
+			end
+		end
+
+		RenderCurrentRoom(theme)
+
+
+		----------------------------------------------------------------
+		-- ✅ If everything is 100%, show "Job Complete!"
+		----------------------------------------------------------------
+		local totalCleaned = (data.Totals and data.Totals.Cleaned) or 0
+		local totalTotal   = (data.Totals and data.Totals.Total) or 0
+		local totalPct     = (totalTotal > 0) and (totalCleaned / totalTotal) or 0
+
+		if totalPct >= 1 then
+			-- Change title + background
+			titleLabel.Text = "✅ Job Complete!"
+			mainFrame.BackgroundColor3 = Color3.fromRGB(30, 180, 90)
+			titleLabel.TextColor3 = Color3.fromRGB(255,255,255)
+
+			-- Remove all room/task lines
+			for _, c in ipairs(roomList:GetChildren()) do
+				if c:IsA("Frame") or c:IsA("TextLabel") then
+					c:Destroy()
+				end
+			end
+
+			-- Hide overall progress box
+			if totalBox and totalBox.Visible then
+				TweenService:Create(totalBox, TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+					BackgroundTransparency = 1,
+				}):Play()
+				task.delay(0.3, function()
+					if totalBox then totalBox.Visible = false end
+				end)
+			end
+
+			-- Little green pulse animation
+			TweenService:Create(mainFrame, TweenInfo.new(0.4, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+				BackgroundColor3 = Color3.fromRGB(50, 200, 100)
+			}):Play()
+
+			-- stop further updates
+			return
+		end
+
+		-- overall bar
+		local totalCleaned = (data.Totals and data.Totals.Cleaned) or 0
+		local totalTotal   = (data.Totals and data.Totals.Total) or 0
+		local totalPct     = (totalTotal > 0) and (totalCleaned / totalTotal) or 0
+		if totalFillExt then
+			TweenService:Create(totalFillExt, TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+				{ Size = UDim2.new(totalPct, 0, 1, 0) }):Play()
+		end
+		if totalPctLbl then
+			totalPctLbl.Text = ("%d%%"):format(math.floor(totalPct * 100))
+		end
+	end
+end
+
+----------------------------------------------------------------
+-- CLEAR
+----------------------------------------------------------------
+function JobTracker.Clear()
+	if visible then
+		slideOut()
+	end
+end
+
+----------------------------------------------------------------
+-- INITIALIZE
+----------------------------------------------------------------
+function JobTracker.Initialize(player)
+	local Remotes = ReplicatedStorage:WaitForChild("Remotes")
+	local JobProgress = Remotes:WaitForChild("JobProgress")
+
+	local theme = getTheme()
+	createUI(theme)
+
+	JobProgress.OnClientEvent:Connect(function(...)
+		print("[JobTracker] Received JobProgress update:", game:GetService("HttpService"):JSONEncode(...))
+		if JobTracker.Update then
+			JobTracker.Update(...)
+		end
+	end)
+
+	print("[JobTracker] Initialized for " .. player.Name)
+end
+
+----------------------------------------------------------------
+-- Room Change Listener
+----------------------------------------------------------------
+
+if RoomChangedEvent then
+	RoomChangedEvent.Event:Connect(function(room)
+		if currentRoom == room then return end
+		currentRoom = room
+
+		local theme = getTheme()
+		local container = roomList
+		if not container then return end
+
+		-- Optional fade transition
+		for _, child in ipairs(container:GetChildren()) do
+			if child:IsA("GuiObject") then
+				TweenService:Create(
+					child,
+					TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+					{BackgroundTransparency = 1}
+				):Play()
+			end
+		end
+		task.wait(0.15)
+
+		if next(RoomsData) ~= nil then
+			RenderCurrentRoom(theme)
+		else
+			print("[JobTracker] Waiting for JobProgress before rendering")
+		end
+
+	end)
+end
+
+
+----------------------------------------------------------------
+return JobTracker

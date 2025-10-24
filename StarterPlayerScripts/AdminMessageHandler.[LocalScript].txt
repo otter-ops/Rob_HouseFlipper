@@ -1,0 +1,24 @@
+-- AdminMessageHandler V1.9 (TabletOS Compact Local)
+
+----------------------------------------------------------------
+-- SERVICES
+----------------------------------------------------------------
+local ReplicatedStorage=game:GetService("ReplicatedStorage")
+local StarterGui=game:GetService("StarterGui")
+
+----------------------------------------------------------------
+-- REMOTES
+----------------------------------------------------------------
+local AdminMessage=ReplicatedStorage:WaitForChild("AdminMessage")
+
+----------------------------------------------------------------
+-- HANDLER
+----------------------------------------------------------------
+AdminMessage.OnClientEvent:Connect(function(text,color)
+	StarterGui:SetCore("ChatMakeSystemMessage",{
+		Text="[ADMIN] "..text,
+		Color=color or Color3.new(1,1,0),
+		Font=Enum.Font.SourceSansBold,
+		FontSize=Enum.FontSize.Size48
+	})
+end)

@@ -1,0 +1,266 @@
+-- JobInteractions.client.lua
+-- V1.6 (Window Cleaning - Dirt Parts Version + Accurate Exit Coverage)
+-- Fixes:
+-- • E exit reports actual % cleaned instead of full completion
+-- • Keeps V1.5 safe-exit, prompt hiding, and camera intact
+
+----------------------------------------------------------------
+-- SERVICES
+----------------------------------------------------------------
+local Players = game:GetService("Players")
+local RS = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local TS = game:GetService("TweenService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local player = Players.LocalPlayer
+local camera = workspace.CurrentCamera
+
+----------------------------------------------------------------
+-- REMOTES
+----------------------------------------------------------------
+local Remotes = ReplicatedStorage:FindFirstChild("Remotes") or Instance.new("Folder")
+Remotes.Name = "Remotes"
+Remotes.Parent = ReplicatedStorage
+
+local wcFolder = Remotes:FindFirstChild("WindowCleaning") or Instance.new("Folder")
+wcFolder.Name = "WindowCleaning"
+wcFolder.Parent = Remotes
+
+local function getEvent(name)
+	local ev = wcFolder:FindFirstChild(name)
+	if not ev then
+		ev = Instance.new("RemoteEvent")
+		ev.Name = name
+		ev.Parent = wcFolder
+	end
+	return ev
+end
+
+local BeginEvent  = getEvent("Begin")
+local UpdateEvent = getEvent("Update")
+local EndEvent    = getEvent("End")
+
+----------------------------------------------------------------
+-- GUI
+----------------------------------------------------------------
+local pg = player:WaitForChild("PlayerGui")
+local gui = pg:FindFirstChild("WindowCleanUI")
+
+if not gui then
+	gui = Instance.new("ScreenGui")
+	gui.Name = "WindowCleanUI"
+	gui.ResetOnSpawn = false
+	gui.IgnoreGuiInset = true
+	gui.Enabled = false
+	gui.Parent = pg
+
+	local exitLabel = Instance.new("TextLabel")
+	exitLabel.Name = "ExitHint"
+	exitLabel.BackgroundTransparency = 1
+	exitLabel.TextScaled = true
+	exitLabel.Font = Enum.Font.Gotham
+	exitLabel.TextColor3 = Color3.fromRGB(200, 220, 255)
+	exitLabel.Size = UDim2.fromOffset(240, 40)
+	exitLabel.Position = UDim2.new(0.5, -120, 0.82, 0)
+	exitLabel.Text = "Press [E] to exit"
+	exitLabel.Visible = false
+	exitLabel.Parent = gui
+
+	local label = Instance.new("TextLabel")
+	label.Name = "ProgressLabel"
+	label.BackgroundTransparency = 1
+	label.TextScaled = true
+	label.Font = Enum.Font.GothamBold
+	label.TextColor3 = Color3.fromRGB(230, 240, 255)
+	label.Size = UDim2.fromOffset(220, 60)
+	label.Position = UDim2.new(0.5, -110, 0.9, 0)
+	label.Text = "0% Clean"
+	label.Parent = gui
+end
+
+local progressLabel = gui:WaitForChild("ProgressLabel")
+local exitHint = gui:WaitForChild("ExitHint")
+
+----------------------------------------------------------------
+-- STATE
+----------------------------------------------------------------
+local activeWindow = nil
+local cleaning = false
+local storedCameraCFrame
+local lastExitPress = 0
+local exitEnableTime = 0
+local lastCoverage = 0 -- NEW: tracks latest cleaning % for accurate exit
+
+----------------------------------------------------------------
+-- CAMERA / MODE HANDLING  (unchanged)
+----------------------------------------------------------------
+local function fadeCharacter(char, targetAlpha, duration)
+	if not char then return end
+	for _, part in ipairs(char:GetDescendants()) do
+		if (part:IsA("BasePart") or part:IsA("Decal")) and part.Name ~= "HumanoidRootPart" then
+			local tween = TS:Create(
+				part,
+				TweenInfo.new(duration or 0.25, Enum.EasingStyle.Sine, Enum.EasingDirection.Out),
+				{ LocalTransparencyModifier = targetAlpha }
+			)
+			tween:Play()
+		end
+	end
+end
+
+local function enterWindowMode(window)
+	if cleaning or window:GetAttribute("Cleaned") then return end
+	cleaning = true
+	activeWindow = window
+	storedCameraCFrame = camera.CFrame
+
+	for _,prompt in ipairs(window:GetDescendants()) do
+		if prompt:IsA("ProximityPrompt") then
+			prompt.Enabled = false
+		end
+	end
+
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local dist = 7
+	if root and (root.Position - window.Position).Magnitude < 6 then
+		dist = 9
+	end
+
+	camera.CameraType = Enum.CameraType.Scriptable
+	local cf = CFrame.lookAt(window.Position + window.CFrame.LookVector * dist, window.Position)
+	TS:Create(camera, TweenInfo.new(0.6, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { CFrame = cf }):Play()
+
+	if root then root.Anchored = true end
+	fadeCharacter(char, 1, 0.25)
+
+	gui.Enabled = true
+	exitHint.Visible = true
+	progressLabel.Text = "0% Clean"
+	lastCoverage = 0
+
+	BeginEvent:FireServer(window)
+	exitEnableTime = os.clock() + 0.6
+end
+
+local function exitWindowMode(finalCoverage)
+	if not cleaning then return end
+	cleaning = false
+	gui.Enabled = false
+	exitHint.Visible = false
+
+	camera.CameraType = Enum.CameraType.Custom
+	camera.CFrame = storedCameraCFrame
+
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	fadeCharacter(char, 0, 0.25)
+	if root then root.Anchored = false end
+
+	if activeWindow and not activeWindow:GetAttribute("Cleaned") then
+		for _,prompt in ipairs(activeWindow:GetDescendants()) do
+			if prompt:IsA("ProximityPrompt") then
+				prompt.Enabled = true
+			end
+		end
+	end
+
+	-- send actual progress to server instead of forcing 100%
+	EndEvent:FireServer(activeWindow, finalCoverage or lastCoverage)
+
+	activeWindow = nil
+end
+
+----------------------------------------------------------------
+-- PROMPT HOOK
+----------------------------------------------------------------
+local function hookPrompt(prompt)
+	if not prompt:IsA("ProximityPrompt") then return end
+	local parent = prompt.Parent
+	if not (parent and parent:IsA("BasePart") and parent:GetAttribute("JobWindow")) then return end
+	if prompt:GetAttribute("Bound") then return end
+	prompt:SetAttribute("Bound", true)
+	prompt.Triggered:Connect(function(plr)
+		if plr == player then
+			enterWindowMode(parent)
+		end
+	end)
+end
+
+for _,desc in ipairs(workspace:GetDescendants()) do
+	if desc:IsA("ProximityPrompt") then hookPrompt(desc) end
+end
+
+workspace.DescendantAdded:Connect(function(obj)
+	if obj:IsA("ProximityPrompt") then hookPrompt(obj) end
+end)
+
+----------------------------------------------------------------
+-- CLEANING LOOP (dirt part fade, ignoring player)
+----------------------------------------------------------------
+local mouse = player:GetMouse()
+local fadeSpeed = 0.05
+
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+rayParams.IgnoreWater = true
+
+RS.RenderStepped:Connect(function()
+	if not (cleaning and activeWindow) then return end
+
+	rayParams.FilterDescendantsInstances = { player.Character }
+
+	local unitRay = camera:ScreenPointToRay(mouse.X, mouse.Y)
+	local ray = workspace:Raycast(unitRay.Origin, unitRay.Direction * 200, rayParams)
+	if not ray then return end
+
+	local hit = ray.Instance
+	if not hit or hit.Name ~= "WindowDirt" or not hit:IsDescendantOf(activeWindow) then
+		return
+	end
+
+	hit.Transparency = math.clamp(hit.Transparency + fadeSpeed, 0, 1)
+	if hit.Transparency >= 1 then
+		hit:Destroy()
+	end
+
+	local remaining = 0
+	for _,child in ipairs(activeWindow:GetChildren()) do
+		if child.Name == "WindowDirt" then
+			remaining += 1
+		end
+	end
+	local startCount = activeWindow:GetAttribute("TotalDirtCount") or 5
+	local coverage = 1 - (remaining / startCount)
+	lastCoverage = coverage -- track live progress
+
+	progressLabel.Text = string.format("%d%% Clean", math.floor(coverage * 100 + 0.5))
+	UpdateEvent:FireServer(activeWindow, coverage)
+
+	if remaining <= 0 then
+		activeWindow:SetAttribute("Cleaned", true)
+		for _,prompt in ipairs(activeWindow:GetDescendants()) do
+			if prompt:IsA("ProximityPrompt") then
+				prompt.Enabled = false
+			end
+		end
+		exitWindowMode(1)
+	end
+end)
+
+----------------------------------------------------------------
+-- INPUT EXIT (cooldown + debounce + accurate %)
+----------------------------------------------------------------
+UIS.InputEnded:Connect(function(input, gp)
+	if gp then return end
+	if cleaning and input.KeyCode == Enum.KeyCode.E then
+		local now = os.clock()
+		if now < exitEnableTime then return end
+		if now - lastExitPress < 0.4 then return end
+		lastExitPress = now
+		exitWindowMode()
+	end
+end)
+
+print("[JobInteractions] Ready - Window Cleaning V1.6 (Accurate Exit Coverage)")

@@ -1,0 +1,91 @@
+-- Achievements.lua V1.1.0 (Stable)
+--[[
+Changelog
+-> Category tabs themed + beveled
+-> Tab bar nudged down
+-> Cards themed immediately on entry
+-> Active tab highlight (shows which category is selected)
+]]
+
+----------------------------------------------------------------
+-- SERVICES & MODULES
+----------------------------------------------------------------
+local ReplicatedStorage=game:GetService("ReplicatedStorage")
+local ClientData=ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("ClientData")
+local Config=require(ReplicatedStorage:WaitForChild("Config"))
+
+----------------------------------------------------------------
+-- MODULE
+----------------------------------------------------------------
+local Achievements={}
+
+function Achievements.Setup(page,Theme)
+	for _,c in ipairs(page:GetChildren()) do c:Destroy() end
+
+	-- tab bar
+	local tabBar=Instance.new("Frame",page); tabBar.Size=UDim2.new(1,0,0,40); tabBar.Position=UDim2.new(0,0,0,15); tabBar.BackgroundTransparency=1
+	local tabList=Instance.new("UIListLayout",tabBar); tabList.FillDirection=Enum.FillDirection.Horizontal; tabList.HorizontalAlignment=Enum.HorizontalAlignment.Center; tabList.Padding=UDim.new(0,8)
+
+	-- scrolling content
+	local scroll=Instance.new("ScrollingFrame",page); scroll.Size=UDim2.new(1,-20,1,-60); scroll.Position=UDim2.new(0,10,0,60)
+	scroll.CanvasSize=UDim2.new(0,0,0,0); scroll.ScrollBarThickness=6; scroll.BackgroundTransparency=1
+	local content=Instance.new("Frame",scroll); content.Size=UDim2.new(1,0,1,0); content.BackgroundTransparency=1
+	local grid=Instance.new("UIGridLayout",content); grid.CellSize=UDim2.new(0.5,-15,0,120); grid.CellPadding=UDim2.new(0,10,0,10); grid.HorizontalAlignment=Enum.HorizontalAlignment.Center
+	grid:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function() scroll.CanvasSize=UDim2.new(0,0,0,grid.AbsoluteContentSize.Y) end)
+
+	-- runtime
+	local clientData={}; local currentCat=nil; local activeTab=nil
+
+	-- card creator
+	local function makeCard(a)
+		local card=Instance.new("Frame",content); card.Size=UDim2.new(0,0,0,0); card.BackgroundColor3=Theme.Button; card:SetAttribute("AchievementId", a.Name)
+		Instance.new("UICorner",card).CornerRadius=UDim.new(0,12)
+		local name=Instance.new("TextLabel",card); name.Text=a.Name; name.Font=Enum.Font.SourceSansBold; name.TextSize=18
+		name.Size=UDim2.new(1,-10,0,24); name.Position=UDim2.new(0,5,0,5); name.BackgroundTransparency=1; name.TextColor3=Theme.Text; name.TextXAlignment=Enum.TextXAlignment.Left
+		local desc=Instance.new("TextLabel",card); desc.Text=a.Desc or ""; desc.Size=UDim2.new(1,-10,0,36); desc.Position=UDim2.new(0,5,0,30)
+		desc.TextWrapped=true; desc.TextXAlignment=Enum.TextXAlignment.Left; desc.TextYAlignment=Enum.TextYAlignment.Top; desc.BackgroundTransparency=1; desc.TextColor3=Theme.Text; desc.TextSize=14
+		local bar=Instance.new("Frame",card); bar.Size=UDim2.new(1,-20,0,14); bar.Position=UDim2.new(0,10,1,-24); bar.BackgroundColor3=Theme.BezelStroke
+		Instance.new("UICorner",bar).CornerRadius=UDim.new(0,7)
+		local fill=Instance.new("Frame",bar); fill.BackgroundColor3=Theme.Accent; Instance.new("UICorner",fill).CornerRadius=UDim.new(0,7)
+		local prog=Instance.new("TextLabel",card); prog.Size=UDim2.new(1,-20,0,16); prog.Position=UDim2.new(0,10,1,-42)
+		prog.BackgroundTransparency=1; prog.TextXAlignment=Enum.TextXAlignment.Left; prog.TextColor3=Theme.Text; prog.TextSize=14
+
+		-- updater
+		local function update()
+			local cur=0; if a.Type and clientData then cur=clientData[a.Type] or 0 end
+			local goal=a.Goal or 1; local pct=math.clamp(cur/goal,0,1)
+			fill.Size=UDim2.new(pct,0,1,0); prog.Text=("%d / %d %s"):format(cur,goal,a.Type or "")
+			if pct>=1 then prog.TextColor3=Theme.Success; local check=card:FindFirstChild("Check") or Instance.new("TextLabel",card)
+				check.Name="Check"; check.Text="✅"; check.Size=UDim2.new(0,24,0,24); check.Position=UDim2.new(1,-28,0,5)
+				check.BackgroundTransparency=1; check.TextSize=20; check.TextColor3=Theme.Success end
+		end
+		update(); --card:SetAttribute("Updater",update)
+	end
+
+	-- refresh category
+	local function refresh(cat,tabBtn)
+		currentCat=cat
+		for _,c in ipairs(content:GetChildren()) do if not c:IsA("UIGridLayout") then c:Destroy() end end
+		for _,a in ipairs(Config.Achievements[cat] or {}) do makeCard(a) end
+		if activeTab then activeTab.BackgroundColor3=Theme.Button end
+		if tabBtn then tabBtn.BackgroundColor3=Theme.Accent; activeTab=tabBtn end
+	end
+
+	-- tabs
+	local first=true
+	for cat,_ in pairs(Config.Achievements) do
+		local tab=Instance.new("TextButton",tabBar); tab.Text=cat; tab.Size=UDim2.new(0,120,1,0)
+		tab.BackgroundColor3=Theme.Button; tab.TextColor3=Theme.Text; tab:SetAttribute("ThemedBtn",true)
+		Instance.new("UICorner",tab).CornerRadius=UDim.new(0,8); Instance.new("UIStroke",tab).Color=Theme.BezelStroke
+		tab.MouseButton1Click:Connect(function() refresh(cat,tab) end)
+		if first then refresh(cat,tab); first=false end
+	end
+
+	-- sync live data
+	ClientData.OnClientEvent:Connect(function(data)
+		clientData=data or {}
+		if currentCat then refresh(currentCat) end
+	end)
+end
+
+return Achievements

@@ -1,0 +1,12 @@
+-- AdminLoader V1.1.0 (TabletOS Compact Loader)
+
+----------------------------------------------------------------
+-- SERVICES
+----------------------------------------------------------------
+local ServerScriptService=game:GetService("ServerScriptService")
+
+----------------------------------------------------------------
+-- LOAD ADMIN
+----------------------------------------------------------------
+local AdminModule=require(ServerScriptService:WaitForChild("AdminModule"))
+AdminModule.Init()

@@ -1,0 +1,97 @@
+-- Bootstrap.server V1.2.0 (Stable)
+--[[
+Features / Changelog
+-> Initializes ReplicatedStorage.Remotes folder
+-> Defines RemoteFunction: BuySkill
+-> Defines RemoteEvents: CleanRequest, CancelJob, SaveSetting
+-> Handles server-side skill purchases (validates against Config.SkillTree)
+-> Routes SaveSetting to PlayerData
+-> Requires PlayerData + JobsService (now in /Jobs/) so they initialize
+-> Ensures SessionManager, PermissionService, JobProgress modules pre-load cleanly
+]]
+
+----------------------------------------------------------------
+-- SERVICES & MODULES
+----------------------------------------------------------------
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ServerScriptService = game:GetService("ServerScriptService")
+
+local Config = require(ReplicatedStorage:WaitForChild("Config"))
+local PlayerData = require(ServerScriptService.Services:WaitForChild("PlayerData"))
+
+----------------------------------------------------------------
+-- REMOTES FOLDER (ensure exists)
+----------------------------------------------------------------
+local rem = ReplicatedStorage:FindFirstChild("Remotes") or Instance.new("Folder")
+rem.Name = "Remotes"
+rem.Parent = ReplicatedStorage
+local Remotes = ReplicatedStorage:WaitForChild("Remotes")
+
+----------------------------------------------------------------
+-- REMOTE DEFINITIONS
+----------------------------------------------------------------
+local function ensureRemote(name, class)
+	local existing = Remotes:FindFirstChild(name)
+	if existing then return existing end
+	local newRemote = Instance.new(class)
+	newRemote.Name = name
+	newRemote.Parent = Remotes
+	return newRemote
+end
+
+local BuySkill = ensureRemote("BuySkill", "RemoteFunction")
+ensureRemote("CleanRequest", "RemoteEvent")
+ensureRemote("CancelJob", "RemoteEvent")
+ensureRemote("SaveSetting", "RemoteEvent")
+
+----------------------------------------------------------------
+-- SKILL PURCHASE VALIDATION
+----------------------------------------------------------------
+BuySkill.OnServerInvoke = function(plr, skillId, costFromClient)
+	for _, nodes in pairs(Config.SkillTree) do
+		for _, node in ipairs(nodes) do
+			if node.Id == skillId then
+				local ok, err = PlayerData.ApplySkillPurchase(plr, node.Id, node.Cost)
+				return ok, err
+			end
+		end
+	end
+	return false, "Invalid skill"
+end
+
+----------------------------------------------------------------
+-- SETTINGS SAVE HOOK
+----------------------------------------------------------------
+Remotes.SaveSetting.OnServerEvent:Connect(function(plr, key, value)
+	PlayerData.SetSetting(plr, key, value)
+end)
+
+----------------------------------------------------------------
+-- INITIALIZE CORE SERVICES
+----------------------------------------------------------------
+local JobsFolder = ServerScriptService:WaitForChild("Services"):WaitForChild("Jobs")
+
+local SessionManager = require(JobsFolder:WaitForChild("SessionManager"))
+local PermissionService = require(JobsFolder:WaitForChild("PermissionService"))
+local JobProgress = require(JobsFolder:WaitForChild("JobProgress"))
+local JobService = require(JobsFolder:WaitForChild("JobService"))
+
+-- ✅ Initialize JobService so RequestProfile handler and remotes are active
+if JobService and JobService.Init then
+	JobService:Init()
+	print("[Bootstrap] ✅ JobService initialized successfully.")
+else
+	warn("[Bootstrap] ⚠️ JobService.Init missing or failed to load!")
+end
+
+
+----------------------------------------------------------------
+-- CONFIRMATION OUTPUT
+----------------------------------------------------------------
+print("[Bootstrap] ✅ Core systems loaded successfully.")
+print("[Bootstrap]   - PlayerData")
+print("[Bootstrap]   - JobsService (with SessionManager, PermissionService, JobProgress)")
+print("[Bootstrap]   - Remote events initialized")
+
+----------------------------------------------------------------
+return true

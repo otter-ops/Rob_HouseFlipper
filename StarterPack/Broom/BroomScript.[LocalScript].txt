@@ -1,0 +1,154 @@
+-- Mop/Broom LocalScript V1.1.0
+-- Hold-to-clean with Skill XP + distance check via CleaningRadius
+
+----------------------------------------------------------------
+-- SERVICES
+----------------------------------------------------------------
+local Players=game:GetService("Players")
+local ReplicatedStorage=game:GetService("ReplicatedStorage")
+local TweenService=game:GetService("TweenService")
+
+----------------------------------------------------------------
+-- VARS
+----------------------------------------------------------------
+local player=Players.LocalPlayer
+local tool=script.Parent
+local Remotes=ReplicatedStorage:WaitForChild("Remotes")
+local CleanRequest=Remotes:WaitForChild("CleanRequest")
+local ClientData=Remotes:WaitForChild("ClientData")
+local AwardSkillXP=Remotes:WaitForChild("AwardSkillXP")
+
+----------------------------------------------------------------
+-- RUNTIME
+----------------------------------------------------------------
+local HLS={} -- highlights
+local clientData={}
+local effects={CleaningSpeedMult=1,CleaningRadius=1,AutoCleanChance=0}
+local animTrack=nil
+local cleaning=false
+local BASE_RANGE=10 -- studs, multiplied by CleaningRadius
+
+----------------------------------------------------------------
+-- Highlight helpers
+----------------------------------------------------------------
+local function getAccent()
+	local pg=player:FindFirstChild("PlayerGui")
+	local ui=pg and pg:FindFirstChild("TabletUI")
+	local accentVal=ui and ui:FindFirstChild("AccentColor")
+	return (accentVal and accentVal.Value) or Color3.fromRGB(0,180,255)
+end
+local function addHighlight(obj)
+	if not obj or obj:FindFirstChild("MopHighlight") then return end
+	local hl=Instance.new("Highlight"); hl.Name="MopHighlight"
+	hl.FillTransparency=1; hl.OutlineTransparency=0; hl.OutlineColor=getAccent()
+	hl.Adornee=obj; hl.Parent=obj; table.insert(HLS,hl)
+end
+local function clearAllHighlights()
+	for i=#HLS,1,-1 do if HLS[i] and HLS[i].Parent then HLS[i]:Destroy() end; HLS[i]=nil end
+end
+
+----------------------------------------------------------------
+-- Sync effects
+----------------------------------------------------------------
+ClientData.OnClientEvent:Connect(function(data)
+	clientData=data or {}
+	local eff=clientData.Effects or {}
+	effects.CleaningSpeedMult=eff.CleaningSpeedMult or 1
+	effects.CleaningRadius=eff.CleaningRadius or 1
+	effects.AutoCleanChance=eff.AutoCleanChance or 0
+end)
+
+----------------------------------------------------------------
+-- Animation loader
+----------------------------------------------------------------
+local function loadAnim()
+	local char=player.Character or player.CharacterAdded:Wait()
+	local humanoid=char:WaitForChild("Humanoid")
+	local animator=humanoid:FindFirstChildOfClass("Animator") or Instance.new("Animator",humanoid)
+
+	local anim=Instance.new("Animation")
+	anim.AnimationId="rbxassetid://5015381550"
+	animTrack=animator:LoadAnimation(anim)
+end
+
+----------------------------------------------------------------
+-- Equip/Unequip
+----------------------------------------------------------------
+tool.Equipped:Connect(function()
+	clearAllHighlights()
+	for _,inst in ipairs(workspace:GetDescendants()) do
+		if (inst:IsA("BasePart") or inst:IsA("Model")) and inst:GetAttribute("JobDirt") and not inst:GetAttribute("Cleaned") then
+			addHighlight(inst)
+		end
+	end
+	if not animTrack then loadAnim() end
+end)
+tool.Unequipped:Connect(function()
+	clearAllHighlights()
+	cleaning=false
+end)
+
+----------------------------------------------------------------
+-- Distance helper
+----------------------------------------------------------------
+local function withinRange(target)
+	if not player.Character or not player.Character.PrimaryPart then return false end
+	local origin=player.Character.PrimaryPart.Position
+	local tpos=target:IsA("Model") and target:GetPivot().Position or target.Position
+	local maxDist=BASE_RANGE*(effects.CleaningRadius or 1)
+	return (origin - tpos).Magnitude <= maxDist
+end
+
+----------------------------------------------------------------
+-- Cleaning Loop (Hybrid hold-to-clean)
+----------------------------------------------------------------
+local function cleaningLoop(target)
+	while cleaning and target and target.Parent do
+		if not withinRange(target) then break end
+
+		-- Auto-clean roll
+		if math.random() < (effects.AutoCleanChance or 0) then
+			CleanRequest:FireServer(target,1) -- instantly clean
+			AwardSkillXP:FireServer("Cleaning",10)
+			break
+		end
+
+		-- Radius clean
+		if effects.CleaningRadius>1 then
+			local origin=target.Position
+			for _,inst in ipairs(workspace:GetPartBoundsInRadius(origin,5*effects.CleaningRadius)) do
+				if inst:GetAttribute("JobDirt") and not inst:GetAttribute("Cleaned") and withinRange(inst) then
+					CleanRequest:FireServer(inst,0.05*effects.CleaningSpeedMult)
+					AwardSkillXP:FireServer("Cleaning",2)
+				end
+			end
+		else
+			CleanRequest:FireServer(target,0.15*effects.CleaningSpeedMult)
+			AwardSkillXP:FireServer("Cleaning",2)
+		end
+
+		-- Animation
+		if animTrack and not animTrack.IsPlaying then
+			animTrack:Play()
+			animTrack:AdjustSpeed(effects.CleaningSpeedMult or 1)
+		end
+
+		task.wait(0.25/(effects.CleaningSpeedMult or 1))
+	end
+end
+
+----------------------------------------------------------------
+-- Tool action
+----------------------------------------------------------------
+tool.Activated:Connect(function()
+	local mouse=player:GetMouse()
+	local target=mouse.Target
+	if not target or not withinRange(target) then return end
+	cleaning=true
+	task.spawn(function() cleaningLoop(target) end)
+end)
+
+tool.Deactivated:Connect(function()
+	cleaning=false
+	if animTrack and animTrack.IsPlaying then animTrack:Stop() end
+end)

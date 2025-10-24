@@ -1,0 +1,131 @@
+-- ZoneDetector V1.1.0 (Rotation-Aware • Non-Blocking • Debounced)
+--[[--------------------------------------------------------------
+Client-side detector that identifies which RoomMarker the player 
+is currently inside, then fires CurrentRoomChanged (BindableEvent)
+for the JobTracker to filter its UI.
+
+Changes:
+• Uses rotation-aware bounding box (OOBB) for accuracy
+• Ignores doorway overlap using small shrink padding
+• Marks all RoomMarkers as non-interactive (no collisions or ray hits)
+• Adds 0.15s debounce to prevent flicker at door thresholds
+----------------------------------------------------------------]]
+
+----------------------------------------------------------------
+-- SERVICES
+----------------------------------------------------------------
+local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Players = game:GetService("Players")
+local PhysicsService = game:GetService("PhysicsService")
+
+local player = Players.LocalPlayer
+local Remotes = ReplicatedStorage:WaitForChild("Remotes")
+
+----------------------------------------------------------------
+-- EVENT (shared BindableEvent)
+----------------------------------------------------------------
+local CurrentRoomChanged = Remotes:FindFirstChild("CurrentRoomChanged")
+if not CurrentRoomChanged then
+	CurrentRoomChanged = Instance.new("BindableEvent")
+	CurrentRoomChanged.Name = "CurrentRoomChanged"
+	CurrentRoomChanged.Parent = Remotes
+end
+
+----------------------------------------------------------------
+-- LOCALS
+----------------------------------------------------------------
+local activeJobModel
+local currentRoom = nil
+local lastCandidate = nil
+local lastChangeTime = 0
+local STABLE_TIME = 0.0 -- seconds to hold new room before confirm
+local SHRINK = 0.25       -- shrink padding in studs
+
+----------------------------------------------------------------
+-- HELPER: find active job model
+----------------------------------------------------------------
+local function findActiveJobModel()
+	for _, obj in ipairs(workspace:GetChildren()) do
+		if obj:IsA("Model") and string.find(obj.Name, "^Job_") then
+			return obj
+		end
+	end
+end
+
+----------------------------------------------------------------
+-- HELPER: make markers non-interactive (client version)
+----------------------------------------------------------------
+local function sanitizeMarkers(jobModel)
+	if not jobModel or jobModel:GetAttribute("RoomMarkersSanitized") then return end
+
+	for _, part in ipairs(jobModel:GetDescendants()) do
+		if part:IsA("BasePart") and part:GetAttribute("RoomName") then
+			part.CanCollide = false
+			part.CanQuery = false
+			part.CanTouch = false
+			pcall(function()
+				part.CollisionGroup = "RoomMarkers"  -- server ensures group exists
+			end)
+			part.Transparency = 1
+		end
+	end
+
+	jobModel:SetAttribute("RoomMarkersSanitized", true)
+end
+
+----------------------------------------------------------------
+-- HELPER: rotation-aware point-in-box check (OOBB)
+----------------------------------------------------------------
+local function isInsidePart_OOBB(part: BasePart, worldPos: Vector3, shrink: number?)
+	shrink = shrink or 0
+	local localPos = part.CFrame:PointToObjectSpace(worldPos)
+	local half = part.Size * 0.5 - Vector3.new(shrink, shrink, shrink)
+	-- protect against negative half extents
+	half = Vector3.new(math.max(0, half.X), math.max(0, half.Y), math.max(0, half.Z))
+	return math.abs(localPos.X) <= half.X
+		and math.abs(localPos.Y) <= half.Y
+		and math.abs(localPos.Z) <= half.Z
+end
+
+----------------------------------------------------------------
+-- HELPER: detect which room the player is in
+----------------------------------------------------------------
+local function detectRoom(rootPos)
+	if not activeJobModel then return nil end
+
+	for _, marker in ipairs(activeJobModel:GetDescendants()) do
+		if marker:IsA("BasePart") and marker:GetAttribute("RoomName") then
+			if isInsidePart_OOBB(marker, rootPos, SHRINK) then
+				return marker:GetAttribute("RoomName")
+			end
+		end
+	end
+
+	return nil
+end
+
+----------------------------------------------------------------
+-- MAIN LOOP
+----------------------------------------------------------------
+RunService.Heartbeat:Connect(function()
+	local char = player.Character or player.CharacterAdded:Wait()
+	local root = char:FindFirstChild("HumanoidRootPart")
+	if not root then return end
+
+	activeJobModel = activeJobModel or findActiveJobModel()
+	if not activeJobModel then return end
+
+	sanitizeMarkers(activeJobModel)
+
+	local found = detectRoom(root.Position) or "No Room"
+
+	-- debounce: require room to stay consistent for a short time
+	if found ~= lastCandidate then
+		lastCandidate = found
+		lastChangeTime = time()
+	elseif found ~= currentRoom and (time() - lastChangeTime) >= STABLE_TIME then
+		currentRoom = found
+		CurrentRoomChanged:Fire(currentRoom)
+	end
+end)

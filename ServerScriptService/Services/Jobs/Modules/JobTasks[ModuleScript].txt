@@ -1,0 +1,477 @@
+-- JobTasks.lua
+-- Jobs V2.0.0 (Modular)
+-- Cleaning (fade), Trash pickup, Painting, Refill bucket visuals + XP/progress
+
+local JobTasks = {}
+
+-- Injected services/modules + remotes
+local Config, PlayerData, PermissionService, JobProgress, JobProgressEvent
+local CleanRequest, PaintSection, RefillRoller, PickupTrash, EmptyBin, UpdateRollerColor
+local Lifecycle -- set via :SetLifecycle()
+local PaintApply
+
+local PAINT_COOLDOWN = 0.10 -- seconds per section per player
+local _paintLast = {}       -- [section] = { [userId]=lastClock }
+
+----------------------------------------------------------------
+-- INTERNAL HELPERS
+----------------------------------------------------------------
+local function getWorldPos(inst)
+	if not inst then return nil end
+	if inst:IsA("BasePart") then
+		return inst.Position
+	elseif inst:IsA("Model") then
+		return inst:GetPivot().Position
+	end
+	return nil
+end
+
+local function withinRange(plr, target, maxDist)
+	if not plr.Character or not plr.Character.PrimaryPart then return false end
+	local rp = plr.Character.PrimaryPart.Position
+	local tp = getWorldPos(target)
+	if not tp then return false end
+	return (rp - tp).Magnitude <= (maxDist or 12)
+end
+
+local function ascendToTagged(inst, attrName)
+	local cur = inst
+	while cur and cur ~= workspace do
+		if cur:GetAttribute(attrName) then return cur end
+		cur = cur.Parent
+	end
+	return nil
+end
+
+local function getRoomNameFromInstance(inst)
+	local cur = inst
+	while cur and cur.Parent do
+		if cur.Parent.Name == "Rooms" then
+			return cur.Name
+		end
+		cur = cur.Parent
+	end
+	return "Unknown"
+end
+
+local function colorsEqual(a,b,e) e=e or 0.01; if not (typeof(a)=="Color3" and typeof(b)=="Color3") then return false end
+	return math.abs(a.R-b.R)<=e and math.abs(a.G-b.G)<=e and math.abs(a.B-b.B)<=e
+end
+
+local function applyPaintVisual(target,color,t)
+	if not (color and t) then return end
+	local function paintPart(p)
+		local base = p:GetAttribute("BasePaintColor") or p.Color
+		if not p:GetAttribute("BasePaintColor") then p:SetAttribute("BasePaintColor", base) end
+		p.Color = base:Lerp(color, t)
+	end
+	if target:IsA("BasePart") then
+		paintPart(target)
+	else
+		for _,d in ipairs(target:GetDescendants()) do
+			if d:IsA("BasePart") then paintPart(d) end
+		end
+	end
+end
+
+
+----------------------------------------------------------------
+-- LIFECYCLE LINK
+----------------------------------------------------------------
+function JobTasks:SetLifecycle(lc)
+	Lifecycle = lc
+end
+
+----------------------------------------------------------------
+-- CLEAN (FADE) LOGIC
+----------------------------------------------------------------
+local function applyClean(plr, resolved, amount)
+	amount = amount or 1
+	if resolved:GetAttribute("Cleaned") then return end
+
+	-- fade helper
+	local function fadePart(part)
+		part.Transparency = math.clamp(part.Transparency + amount, 0, 1)
+		if part.Transparency >= 1 then part.CanCollide = false end
+	end
+
+	if resolved:IsA("BasePart") then
+		fadePart(resolved)
+	elseif resolved:IsA("Model") then
+		for _,p in ipairs(resolved:GetDescendants()) do
+			if p:IsA("BasePart") then fadePart(p) end
+		end
+	end
+
+	-- check fully cleaned
+	local fully = true
+	if resolved:IsA("BasePart") then
+		if resolved.Transparency < 1 then fully = false end
+	else
+		for _,p in ipairs(resolved:GetDescendants()) do
+			if p:IsA("BasePart") and p.Transparency < 1 then fully = false break end
+		end
+	end
+	if not fully then return end
+
+	-- finalize
+	resolved:SetAttribute("Cleaned", true)
+	task.delay(1, function()
+		if resolved and resolved.Parent then resolved:Destroy() end
+	end)
+
+	-- rewards + progress
+	PlayerData.AddSkillXP(plr, "Cleaning", (Config.Economy.XPPerDirt or 1))
+
+	local roomName = getRoomNameFromInstance(resolved)
+	JobProgress.Add(plr, roomName, 1, "Cleaning", "Dirt")
+
+	if Lifecycle and Lifecycle.AddCleaned then
+		Lifecycle:AddCleaned(plr, 1)
+	end
+end
+
+----------------------------------------------------------------
+-- WINDOW CLEANING (focused mini-game; progress is per-window 0..1)
+----------------------------------------------------------------
+function JobTasks:OnWindowBegin(plr, windowPart: Instance)
+	if not (plr and windowPart and windowPart:IsA("BasePart")) then return end
+	if not windowPart:GetAttribute("IsCleanable") then return end
+
+	-- Claim this window for the player starting the mini-game
+	windowPart:SetAttribute("ActiveCleaner", plr.UserId)
+end
+
+function JobTasks:OnWindowUpdate(plr, windowPart: Instance, progress)
+	if not (plr and windowPart and windowPart:IsA("BasePart")) then return end
+	if windowPart:GetAttribute("ActiveCleaner") ~= plr.UserId then return end
+	if not PermissionService.CanInteract(plr, windowPart) then return end
+	if not withinRange(plr, windowPart, Config.Economy.MaxCleanDistance or 12) then return end
+
+	local p = math.clamp(tonumber(progress) or 0, 0, 1)
+	windowPart:SetAttribute("CleanProgress", p)
+	-- We intentionally DON'T award progress here; we award on completion in End.
+end
+
+function JobTasks:OnWindowEnd(plr, windowPart: Instance, finalProgress)
+	if not (plr and windowPart and windowPart:IsA("BasePart")) then return end
+	if windowPart:GetAttribute("ActiveCleaner") ~= plr.UserId then return end
+
+	local p = math.clamp(tonumber(finalProgress) or 0, 0, 1)
+	windowPart:SetAttribute("CleanProgress", p)
+	windowPart:SetAttribute("ActiveCleaner", nil)
+
+	-- Completed?
+	if p >= 1 and not windowPart:GetAttribute("Cleaned") then
+		windowPart:SetAttribute("Cleaned", true)
+
+		-- (Optional) Keep the pane; just ensure its dirt visuals are hidden by your client.
+		-- Award XP
+		PlayerData.AddSkillXP(plr, "Cleaning", (Config.Economy.XPPerWindow or 4))
+
+		-- Update JobProgress as a count-based subtask (1 window = 1 unit)
+		local roomName = getRoomNameFromInstance(windowPart)
+		if JobProgress and JobProgress.Add then
+			JobProgress.Add(plr, roomName, 1, "Cleaning", "Windows")
+		end
+
+		if Lifecycle and Lifecycle.AddCleaned then
+			Lifecycle:AddCleaned(plr, 1)
+		end
+	end
+end
+
+----------------------------------------------------------------
+-- INIT / REMOTE WIRING
+----------------------------------------------------------------
+function JobTasks:Init(services)
+	Config            = services.Config
+	PlayerData        = services.PlayerData
+	PermissionService = services.PermissionService
+	JobProgress       = services.JobProgress
+	JobProgressEvent  = services.JobProgressEvent
+
+	CleanRequest      = services.CleanRequest
+	PaintSection      = services.PaintSection
+	RefillRoller      = services.RefillRoller
+	PickupTrash       = services.PickupTrash
+	EmptyBin          = services.EmptyBin
+	UpdateRollerColor = services.UpdateRollerColor
+	PaintApply 		  = services.PaintApply
+
+	----------------------------------------------------------------
+	-- WINDOW CLEANING REMOTES (Begin / Update / End)
+	----------------------------------------------------------------
+	do
+		local ReplicatedStorage = game:GetService("ReplicatedStorage")
+		local Remotes = ReplicatedStorage:FindFirstChild("Remotes") or Instance.new("Folder")
+		Remotes.Name = "Remotes"
+		Remotes.Parent = ReplicatedStorage
+
+		-- Keep window events under a subfolder to stay organized
+		local wc = Remotes:FindFirstChild("WindowCleaning") or Instance.new("Folder")
+		wc.Name = "WindowCleaning"
+		wc.Parent = Remotes
+
+		local function ensureEvent(name)
+			local ev = wc:FindFirstChild(name)
+			if not ev then
+				ev = Instance.new("RemoteEvent")
+				ev.Name = name
+				ev.Parent = wc
+			end
+			return ev
+		end
+
+		local BeginEv  = ensureEvent("Begin")
+		local UpdateEv = ensureEvent("Update")
+		local EndEv    = ensureEvent("End")
+
+		BeginEv.OnServerEvent:Connect(function(plr, windowPart)
+			-- windowPart is the WindowGlass BasePart (tagged by JobPlacement)
+			local resolved = ascendToTagged(windowPart, "JobWindow") or windowPart
+			if resolved then self:OnWindowBegin(plr, resolved) end
+		end)
+
+		UpdateEv.OnServerEvent:Connect(function(plr, windowPart, pct)
+			local resolved = ascendToTagged(windowPart, "JobWindow") or windowPart
+			if resolved then self:OnWindowUpdate(plr, resolved, pct) end
+		end)
+
+		EndEv.OnServerEvent:Connect(function(plr, windowPart, pct)
+			local resolved = ascendToTagged(windowPart, "JobWindow") or windowPart
+			if resolved then self:OnWindowEnd(plr, resolved, pct) end
+		end)
+	end
+
+	----------------------------------------------------------------
+	-- CLEANREQUEST (dirt fade)
+	----------------------------------------------------------------
+	if CleanRequest then
+		CleanRequest.OnServerEvent:Connect(function(plr, target, amount)
+			if not target then return end
+
+			local resolved = ascendToTagged(target, "JobDirt")
+			if not resolved then return end
+			if not PermissionService.CanInteract(plr, resolved) then return end
+			if not withinRange(plr, resolved, Config.Economy.MaxCleanDistance or 12) then return end
+
+			applyClean(plr, resolved, amount)
+		end)
+	end
+
+	----------------------------------------------------------------
+	-- PICKUP TRASH
+	----------------------------------------------------------------
+	if PickupTrash then
+		PickupTrash.OnServerEvent:Connect(function(plr, trash)
+			if not trash then return end
+
+			local resolved = ascendToTagged(trash, "JobTrash")
+			if not resolved or resolved:GetAttribute("Cleaned") then return end
+			if not PermissionService.CanInteract(plr, resolved) then return end
+			if not withinRange(plr, resolved, Config.Economy.MaxCleanDistance or 12) then return end
+
+			resolved:SetAttribute("Cleaned", true)
+			if resolved:GetAttribute("JobWindow") then return end
+			if resolved:IsA("BasePart") then
+				resolved.Transparency = 1; resolved.CanCollide = false
+			elseif resolved:IsA("Model") then
+				for _,p in ipairs(resolved:GetDescendants()) do
+					if p:IsA("BasePart") then p.Transparency = 1; p.CanCollide = false end
+				end
+			end
+			task.delay(1, function()
+				if resolved and resolved.Parent then resolved:Destroy() end
+			end)
+
+			PlayerData.AddSkillXP(plr, "Cleaning", (Config.Economy.XPPerTrash or 3))
+
+			local roomName = getRoomNameFromInstance(resolved)
+			JobProgress.Add(plr, roomName, 1, "Cleaning", "Trash")
+
+			if Lifecycle and Lifecycle.AddCleaned then
+				Lifecycle:AddCleaned(plr, 1)
+			end
+		end)
+	end
+
+	----------------------------------------------------------------
+	-- EMPTY BIN (bonus XP)
+	----------------------------------------------------------------
+	if EmptyBin then
+		EmptyBin.OnServerEvent:Connect(function(plr, bin, amount)
+			if not bin or not bin:GetAttribute("JobBin") then return end
+			if amount and amount > 0 then
+				PlayerData.AddSkillXP(plr, "Cleaning", (Config.Economy.XPPerTrashDump or 2) * amount)
+			end
+		end)
+	end
+
+	----------------------------------------------------------------
+	-- PAINT APPLY
+	----------------------------------------------------------------
+
+	PaintApply = services.PaintApply
+	if PaintApply then
+		PaintApply.OnServerInvoke = function(plr, section, amount, color)
+
+
+			-- Resolve a valid paint section
+			local resolver = ascendToTagged or function(inst, attr)
+				while inst and inst ~= workspace do
+					if inst:GetAttribute(attr) then return inst end
+					inst = inst.Parent
+				end
+			end
+			local s = resolver(section, "JobPaint")
+			if not s then return { ok = false, used = 0, reason = "NoSection" } end
+			if not PermissionService.CanInteract(plr, s) then
+				return { ok = false, used = 0, reason = "NoPerm" }
+			end
+
+			local now = os.clock()
+			local t = _paintLast[s] or {}; _paintLast[s] = t
+			local last = t[plr.UserId] or 0
+			if now - last < PAINT_COOLDOWN then
+				return { ok=false, used=0, reason="Cooldown" }
+			end
+			t[plr.UserId] = now
+
+			-- Server-side range check (authoritative)
+			local eff = (PlayerData.GetEffects and PlayerData.GetEffects(plr)) or {}
+			local rng = (Config.Economy.MaxCleanDistance or 12) * (eff.CleaningRadius or 1.0)
+			local function _within(plr_, target, max)
+				local c = plr_.Character and plr_.Character.PrimaryPart
+				if not c then return false end
+				local tp = target:IsA("Model") and target:GetPivot().Position or target.Position
+				return tp and (c.Position - tp).Magnitude <= max
+			end
+			if not _within(plr, s, rng) then
+				return { ok = false, used = 0, reason = "OutOfRange" }
+			end
+
+			-- Clamp the client-provided tick and DO NOT re-apply PaintSpeed here (avoid instant complete)
+			local MAX_TICK = (Config.Painting and Config.Painting.MaxTick) or 15
+			local base = math.clamp(math.max(0, amount or 0), 0, MAX_TICK)
+
+			-- Progress applied this tick (single-scale; client already scaled by Paint_Speed_Mult for feel)
+			local applied = base
+
+			-- Paint consumption per tick (match old behavior): 1 * usageMult, unless NoPaintLoss
+			local usedPerTick = (eff.NoPaintLoss and 0) or math.max(0, math.floor(1 * (eff.PaintUsageMult or 1.0) + 0.5))
+			local used = (applied > 0) and usedPerTick or 0
+
+			-- Progress update
+			local prog = s:GetAttribute("PaintProgress") or 0
+			local newProg = math.clamp(prog + applied, 0, 100)
+			s:SetAttribute("PaintProgress", newProg)
+			s:SetAttribute("LastPaintColor", color)
+
+			-- Visuals (handles Model or BasePart; lerp from BasePaintColor attribute)
+			if color and applyPaintVisual then
+				applyPaintVisual(s, color, newProg/100)
+			end
+
+			-- Completion
+			local painted = false
+			if newProg >= 100 and not s:GetAttribute("Painted") then
+				local req = s:GetAttribute("PaintColor")
+				if (not req) or (colorsEqual and colorsEqual(req, color)) then
+					s:SetAttribute("Painted", true)
+					painted = true
+
+					-- Rewards + tracker
+					local xp = (Config.Economy.XPPaintSection or 5) * (eff.PaintingXPMult or 1.0)
+					PlayerData.AddSkillXP(plr, "Painting", xp)
+
+					if JobProgress and JobProgress.Add then
+						local roomName = getRoomNameFromInstance and getRoomNameFromInstance(s) or "Unknown"
+						JobProgress.Add(plr, roomName, 1, "Painting")
+						if Lifecycle and Lifecycle.AddCleaned then
+							Lifecycle:AddCleaned(plr, 1)
+						end
+					end
+				else
+					s:SetAttribute("Painted", false)
+				end
+			end
+
+			return { ok = true, used = used, applied = (newProg - prog), painted = painted, ratio = newProg / 100 }
+		end
+	end
+
+	----------------------------------------------------------------
+	-- PAINT SECTION
+	----------------------------------------------------------------
+	if PaintSection then
+		PaintSection.OnServerEvent:Connect(function() end) -- legacy disabled
+	end
+
+	----------------------------------------------------------------
+	-- REFILL ROLLER
+	----------------------------------------------------------------
+	if RefillRoller then
+		RefillRoller.OnServerInvoke = function(plr, bucket, need)
+			-- resolve bucket
+			local function resolveBucket(inst)
+				local cur = inst
+				while cur and cur ~= workspace do
+					if cur:GetAttribute("PaintBucket") then return cur end
+					cur = cur.Parent
+				end
+				return nil
+			end
+
+			local b = resolveBucket(bucket)
+			if not b then return 0, nil end
+
+			local stored = b:GetAttribute("PaintStored") or 0
+			local maxPaint = b:GetAttribute("MaxPaint") or 500
+			if stored <= 0 then return 0, nil end
+
+			local give = math.min(stored, need or stored)
+			b:SetAttribute("PaintStored", stored - give)
+
+			-- visual fill update (keeps pivot aligned)
+			local paintPart = b:FindFirstChild("Paint")
+			if paintPart and paintPart:IsA("BasePart") then
+				if not b:GetAttribute("BasePaintWidth") then
+					b:SetAttribute("BasePaintWidth", paintPart.Size.X)
+					b:SetAttribute("BasePaintCFrame", paintPart.CFrame)
+				end
+				local baseX = b:GetAttribute("BasePaintWidth")
+				local baseCFrame = b:GetAttribute("BasePaintCFrame")
+				local fillRatio = math.clamp((stored - give) / maxPaint, 0, 1)
+				local newWidth = baseX * fillRatio
+				local deltaX = (baseX - newWidth) / 2
+
+				paintPart.Size = Vector3.new(newWidth, paintPart.Size.Y, paintPart.Size.Z)
+				paintPart.CFrame = baseCFrame * CFrame.new(deltaX, 0, 0)
+
+				if fillRatio <= 0 then
+					paintPart.Transparency = 1
+					paintPart.CanCollide = false
+				else
+					paintPart.Transparency = 0
+					paintPart.CanCollide = true
+				end
+			end
+
+			-- return color + amount given
+			local color = b:GetAttribute("PaintColor")
+			if typeof(color) ~= "Color3" then
+				local paint = b:FindFirstChild("Paint", true)
+				if paint and paint:IsA("BasePart") then
+					color = paint.Color
+				end
+			end
+
+			return give, color
+		end
+	end
+
+	print("[JobTasks] Ready.")
+end
+
+return JobTasks

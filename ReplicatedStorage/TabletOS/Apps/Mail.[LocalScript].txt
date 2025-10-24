@@ -1,0 +1,285 @@
+-- Mail V1.0.0 (Core Functional Skeleton)
+--[[ 
+Features / Changelog
+-> Inbox + Archive tab system
+-> Inbox lists jobs from RequestJobs
+-> Accept button fires StartJob
+-> Locks Mail when a job is active
+-> Unlocks after FinishJob or CancelJob
+-> Archive auto-fills only after job completion
+]]
+
+----------------------------------------------------------------
+-- 📦 Services & Modules
+----------------------------------------------------------------
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+
+local Mail = {}
+
+function Mail.Setup(page, Remotes, Theme)
+	----------------------------------------------------------------
+	-- 🔗 Remotes
+	----------------------------------------------------------------
+	local RequestJobs = Remotes:WaitForChild("RequestJobs")
+	local StartJob = Remotes:WaitForChild("StartJob")
+	local FinishJob = Remotes:WaitForChild("FinishJob")
+	local CancelJob = Remotes:WaitForChild("CancelJob")
+	local JobProgress = Remotes:WaitForChild("JobProgress")
+
+	----------------------------------------------------------------
+	-- 📑 Layout base (V1.1 visual update)
+	----------------------------------------------------------------
+	page.BackgroundTransparency = 1
+
+	-- 🧱 Header background (top 25%)
+	local headerBg = Instance.new("Frame", page)
+	headerBg.Name = "HeaderBackground"
+	headerBg.Size = UDim2.new(1, 0, 0.15, 0)
+	headerBg.Position = UDim2.new(0, 0, 0, 0)
+	headerBg.BackgroundColor3 = Theme.Glass
+	headerBg.BackgroundTransparency = 0.1
+	headerBg.BorderSizePixel = 0
+	headerBg:SetAttribute("ThemedCard", true)
+	local stroke = Instance.new("UIStroke", headerBg)
+	stroke.Color = Theme.BezelStroke
+	stroke.Thickness = 1
+
+	-- 🏷️ Header title
+	local headerTitle = Instance.new("TextLabel", headerBg)
+	headerTitle.Size = UDim2.new(1, -20, 0, 20)
+	headerTitle.Position = UDim2.new(0, 20, 0, 20)
+	headerTitle.BackgroundTransparency = 1
+	headerTitle.TextColor3 = Theme.Text
+	headerTitle.Font = Enum.Font.SourceSansBold
+	headerTitle.TextSize = 34
+	headerTitle.TextXAlignment = Enum.TextXAlignment.Left
+	headerTitle.Text = "📬 Mailbox"
+
+	-- 🗂️ Tab bar hugs bottom of header
+	local tabFrame = Instance.new("Frame", headerBg)
+	tabFrame.Name = "TabFrame"
+	tabFrame.Size = UDim2.new(1, -40, 0, 40)
+	tabFrame.Position = UDim2.new(0, 20, 1, -40) -- moved slightly down to hug the bottom box
+	tabFrame.BackgroundTransparency = 1
+
+	local inboxTab = Instance.new("TextButton", tabFrame)
+	inboxTab.Size = UDim2.new(0, 120, 1, 0)
+	inboxTab.Position = UDim2.new(0, 0, 0, 0)
+	inboxTab.Text = "Inbox"
+	inboxTab.Font = Enum.Font.SourceSansSemibold
+	inboxTab.TextSize = 22
+	inboxTab.TextColor3 = Theme.Text
+	inboxTab.BackgroundColor3 = Theme.Button
+	inboxTab.BorderSizePixel = 0
+	local inboxStroke = Instance.new("UIStroke", inboxTab)
+	inboxStroke.Color = Theme.BezelStroke
+	inboxStroke.Thickness = 1
+
+	local archiveTab = inboxTab:Clone()
+	archiveTab.Parent = tabFrame
+	archiveTab.Position = UDim2.new(0, 130, 0, 0)
+	archiveTab.Text = "Archive"
+
+	----------------------------------------------------------------
+	-- 📦 Mail list background (bottom 75%)
+	----------------------------------------------------------------
+	local mailBg = Instance.new("Frame", page)
+	mailBg.Name = "MailBackground"
+	mailBg.Size = UDim2.new(1, 0, 0.85, 0)
+	mailBg.Position = UDim2.new(0, 0, 0.15, 0)
+	mailBg.BackgroundColor3 = Color3.fromRGB(240, 240, 240) -- whiteish, ignores wallpaper
+	mailBg.BorderSizePixel = 0
+
+	-- Scroll area for inbox
+	local inboxFrame = Instance.new("ScrollingFrame", mailBg)
+	inboxFrame.Size = UDim2.new(1, -20, 1, -20)
+	inboxFrame.Position = UDim2.new(0, 10, 0, 10)
+	inboxFrame.BackgroundTransparency = 1
+	inboxFrame.BorderSizePixel = 0
+	inboxFrame.ScrollBarThickness = 6
+	inboxFrame.Visible = true
+
+	-- Archive frame (same size)
+	local archiveFrame = inboxFrame:Clone()
+	archiveFrame.Parent = mailBg
+	archiveFrame.Visible = false
+
+	-- Layouts for each
+	local layout = Instance.new("UIListLayout", inboxFrame)
+	layout.Padding = UDim.new(0, 10)
+	layout.SortOrder = Enum.SortOrder.LayoutOrder
+	local layout2 = Instance.new("UIListLayout", archiveFrame)
+	layout2.Padding = UDim.new(0, 10)
+	layout2.SortOrder = Enum.SortOrder.LayoutOrder
+
+	----------------------------------------------------------------
+	-- ⚙️ Tab switching (V1.3 theme-respecting)
+	----------------------------------------------------------------
+	local activeColor = Color3.fromRGB(240, 240, 240) -- mailbox white
+	local inactiveColor = Theme.Button
+
+	local function showInbox()
+		inboxFrame.Visible = true
+		archiveFrame.Visible = false
+
+		inboxTab.BackgroundColor3 = activeColor
+		inboxTab.TextColor3 = Theme.Text
+		archiveTab.BackgroundColor3 = inactiveColor
+		archiveTab.TextColor3 = Theme.Text
+	end
+
+	local function showArchive()
+		inboxFrame.Visible = false
+		archiveFrame.Visible = true
+
+		archiveTab.BackgroundColor3 = activeColor
+		archiveTab.TextColor3 = Theme.Text
+		inboxTab.BackgroundColor3 = inactiveColor
+		inboxTab.TextColor3 = Theme.Text
+	end
+
+	inboxTab.MouseButton1Click:Connect(showInbox)
+	archiveTab.MouseButton1Click:Connect(showArchive)
+	showInbox()
+
+
+	----------------------------------------------------------------
+	-- 📨 State
+	----------------------------------------------------------------
+	local jobActive = false
+	local archiveData = {}
+
+	----------------------------------------------------------------
+	-- 🏷️ Helpers
+	----------------------------------------------------------------
+	local function makeCard(job)
+		local card = Instance.new("Frame")
+		card.Size = UDim2.new(1, -10, 0, 120)
+		card.BackgroundColor3 = Theme.Glass
+		card.BackgroundTransparency = 0.2
+		card.BorderSizePixel = 0
+		card:SetAttribute("JobIndex", job.Index)
+
+		local title = Instance.new("TextLabel", card)
+		title.Text = job.Name or "Unnamed Job"
+		title.Font = Enum.Font.SourceSansBold
+		title.TextSize = 22
+		title.TextColor3 = Theme.Text
+		title.BackgroundTransparency = 1
+		title.Position = UDim2.new(0, 10, 0, 5)
+		title.Size = UDim2.new(1, -20, 0, 26)
+
+		local desc = Instance.new("TextLabel", card)
+		desc.Text = job.Description or "No details provided."
+		desc.Font = Enum.Font.SourceSans
+		desc.TextSize = 18
+		desc.TextColor3 = Theme.Text
+		desc.TextWrapped = true
+		desc.TextXAlignment = Enum.TextXAlignment.Left
+		desc.TextYAlignment = Enum.TextYAlignment.Top
+		desc.Position = UDim2.new(0, 10, 0, 36)
+		desc.Size = UDim2.new(1, -150, 1, -40)
+		desc.BackgroundTransparency = 1
+
+		local pay = Instance.new("TextLabel", card)
+		pay.Text = ("💰 $%d"):format(job.BaseReward or 0)
+		pay.Font = Enum.Font.SourceSansSemibold
+		pay.TextSize = 18
+		pay.TextColor3 = Theme.Success
+		pay.BackgroundTransparency = 1
+		pay.Position = UDim2.new(1, -130, 0, 8)
+		pay.Size = UDim2.new(0, 120, 0, 22)
+
+		local acceptBtn = Instance.new("TextButton", card)
+		acceptBtn.Text = "Accept"
+		acceptBtn.Size = UDim2.new(0, 120, 0, 32)
+		acceptBtn.Position = UDim2.new(1, -130, 1, -42)
+		acceptBtn.BackgroundColor3 = Theme.Accent
+		acceptBtn.TextColor3 = Theme.Text
+		acceptBtn.BorderSizePixel = 0
+
+		acceptBtn.MouseButton1Click:Connect(function()
+			if jobActive then return end
+			StartJob:FireServer(job.Index)
+			jobActive = true
+			headerTitle.Text = "📋 Job Active"
+			inboxFrame.Visible = false
+			archiveFrame.Visible = false
+
+			-- Overlay lock
+			local lock = Instance.new("TextLabel", page)
+			lock.Size = UDim2.new(1, 0, 1, 0)
+			lock.BackgroundTransparency = 0.4
+			lock.BackgroundColor3 = Color3.new(0, 0, 0)
+			lock.Text = "Job already active.\nComplete or cancel to take on new jobs."
+			lock.TextColor3 = Theme.Text
+			lock.Font = Enum.Font.SourceSansBold
+			lock.TextSize = 26
+			lock.TextWrapped = true
+			lock.ZIndex = 10
+			lock.Name = "JobLockOverlay"
+			lock.TextYAlignment = Enum.TextYAlignment.Center
+		end)
+
+		return card
+	end
+
+	----------------------------------------------------------------
+	-- 📨 Populate Inbox
+	----------------------------------------------------------------
+	local function populateInbox()
+		for _, child in ipairs(inboxFrame:GetChildren()) do
+			if child:IsA("Frame") then child:Destroy() end
+		end
+
+		local jobs = RequestJobs:InvokeServer()
+		for _, j in ipairs(jobs) do
+			local card = makeCard(j)
+			card.Parent = inboxFrame
+		end
+	end
+
+	populateInbox()
+
+	----------------------------------------------------------------
+	-- 📦 Archive handling
+	----------------------------------------------------------------
+	local function addToArchive(job)
+		local card = makeCard(job)
+		card.Parent = archiveFrame
+
+		-- Remove Accept button for archived jobs
+		local btn = card:FindFirstChildOfClass("TextButton")
+		if btn then btn:Destroy() end
+	end
+
+	----------------------------------------------------------------
+	-- 🧭 Remote listeners
+	----------------------------------------------------------------
+	FinishJob.OnClientEvent:Connect(function(jobData)
+		print("[Mail] FinishJob received:", jobData)
+		if jobData then
+			for k,v in pairs(jobData) do print("  ",k,v) end
+		end
+		if jobData and jobData.Name then
+			table.insert(archiveData, jobData)
+			addToArchive(jobData)
+		end
+		jobActive = false
+		headerTitle.Text = "📬 Mailbox"
+		local lock = page:FindFirstChild("JobLockOverlay")
+		if lock then lock:Destroy() end
+		showInbox()
+	end)
+
+	CancelJob.OnClientEvent:Connect(function()
+		jobActive = false
+		headerTitle.Text = "📬 Mailbox"
+		local lock = page:FindFirstChild("JobLockOverlay")
+		if lock then lock:Destroy() end
+		showInbox()
+	end)
+end
+
+return Mail

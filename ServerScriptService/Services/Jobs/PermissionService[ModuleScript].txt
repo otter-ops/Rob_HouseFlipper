@@ -1,0 +1,67 @@
+-- PermissionService V1.0.0
+-- Centralizes "can this player interact with this instance?"
+
+local SessionManager = require(script.Parent.SessionManager)
+
+local PermissionService = {}
+
+-- Ascend to a root tagged by context. We avoid tagging every child.
+local function resolveContextRoot(inst)
+	local cur = inst
+	while cur and cur ~= workspace do
+		if cur:GetAttribute("JobRoot") or cur:GetAttribute("HouseRoot") then
+			return cur
+		end
+		cur = cur.Parent
+	end
+	return nil
+end
+
+-- Public: True if player is allowed to modify target (paint/clean/place/etc.)
+function PermissionService.CanInteract(plr, target)
+	if not plr or not target then return false end
+
+	local root = resolveContextRoot(target)
+	if not root then
+		-- No context root → disallow by default (prevents griefing in public maps)
+		return false
+	end
+
+	local ownerId = root:GetAttribute("OwnerId")
+	local isJob = root:GetAttribute("JobRoot") and true or false
+	local isHouse = root:GetAttribute("HouseRoot") and true or false
+
+	if isJob then
+		local inJob, activeJob = SessionManager.IsInJob(plr)
+		local jobId = root:GetAttribute("JobId")
+		-- Must be in Job mode, be the owner, and match jobId
+		return inJob and ownerId == plr.UserId and activeJob == jobId
+	elseif isHouse then
+		local inHouse, houseId = SessionManager.IsInHouse(plr)
+		local rootHouseId = root:GetAttribute("HouseId")
+		-- Must be in House mode and be the owner (or house instance matches)
+		return inHouse and ownerId == plr.UserId and houseId == rootHouseId
+	end
+
+	return false
+end
+
+-- Optional helpers you can call when spawning roots:
+
+-- Tag a job map root ONCE (no need to tag every part)
+function PermissionService.TagJobRoot(model, ownerUserId, jobId)
+	if not model or not model:IsA("Model") then return end
+	model:SetAttribute("JobRoot", true)
+	model:SetAttribute("OwnerId", ownerUserId)
+	model:SetAttribute("JobId", jobId)
+end
+
+-- Tag a player house root ONCE when you spawn/load it
+function PermissionService.TagHouseRoot(model, ownerUserId, houseId)
+	if not model or not model:IsA("Model") then return end
+	model:SetAttribute("HouseRoot", true)
+	model:SetAttribute("OwnerId", ownerUserId)
+	model:SetAttribute("HouseId", houseId)
+end
+
+return PermissionService

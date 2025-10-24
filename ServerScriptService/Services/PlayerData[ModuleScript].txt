@@ -1,0 +1,310 @@
+-- PlayerData V1.1.1
+--[[
+Changelog
+-> (V1.1.1) Effects: add CleaningXPMult & PaintingXPMult safe defaults (both 1.0)
+-> Keeps existing NegotiationMult, CleaningRadius, CleaningSpeedMult, PaintSpeedMult, PaintUsageMult, NoPaintLoss, PaintingMultiWalls
+-> No datastore schema change; fully backward compatible
+-> PushClient still attaches computed Effects on every push
+]]
+
+----------------------------------------------------------------
+-- SERVICES & MODULES
+----------------------------------------------------------------
+local DataStoreService=game:GetService("DataStoreService")
+local Players=game:GetService("Players")
+local Config=require(game:GetService("ReplicatedStorage").Config)
+
+----------------------------------------------------------------
+-- MODULE SETUP
+----------------------------------------------------------------
+local PlayerData={}
+PlayerData._store=DataStoreService:GetDataStore("HF_PlayerData_v1")
+local _profiles={} -- runtime cache
+local _skipSave={} -- users flagged as wiped
+
+----------------------------------------------------------------
+-- DEFAULT PROFILE
+----------------------------------------------------------------
+local function buildDefaultSkillXP()
+	return {
+		Cleaning={Level=1,XP=0},
+		Painting={Level=1,XP=0},
+		Handyman={Level=1,XP=0},
+		Demolition={Level=1,XP=0},
+		Building={Level=1,XP=0},
+		Negotiation={Level=1,XP=0},
+	}
+end
+
+local DEFAULT=function()
+	return {
+		Money=0,Level=1,XP=0,SkillPoints=0,Skills={},Unlocks={},JobsCompleted=0,
+		Settings={Theme="Blue"},
+		SkillXP=buildDefaultSkillXP()
+	}
+end
+
+----------------------------------------------------------------
+-- XP / LEVELING
+----------------------------------------------------------------
+local function xpNeeded(level) return 100+(level-1)*75 end -- main level
+local function skillXpNeeded(level) return 50+(level-1)*25 end -- per-category
+
+function PlayerData.AddXP(plr,amount) -- main level only
+	local profile=PlayerData.Get(plr); if not profile then return end
+	profile.XP+=math.floor(amount)
+	while profile.XP>=xpNeeded(profile.Level) do
+		profile.XP-=xpNeeded(profile.Level)
+		profile.Level+=1
+		profile.SkillPoints+=1
+	end
+	PlayerData.PushClient(plr)
+end
+
+function PlayerData.AddSkillXP(plr,category,amount)
+	local profile=PlayerData.Get(plr); if not profile then return end
+
+	-- Ensure the category exists and is well-formed
+	profile.SkillXP=profile.SkillXP or {}
+	if type(profile.SkillXP[category])~="table" then
+		profile.SkillXP[category]={Level=1,XP=0}
+	end
+	local skill=profile.SkillXP[category]
+	skill.Level=tonumber(skill.Level) or 1
+	skill.XP=tonumber(skill.XP) or 0
+
+	-- Add XP + level loop
+	skill.XP+=math.floor(amount)
+	while skill.XP>=skillXpNeeded(skill.Level) do
+		skill.XP-=skillXpNeeded(skill.Level)
+		skill.Level+=1
+	end
+	PlayerData.PushClient(plr)
+end
+
+----------------------------------------------------------------
+-- MONEY
+----------------------------------------------------------------
+function PlayerData.ModifyMoney(plr,delta)
+	local profile=PlayerData.Get(plr); if not profile then return end
+	profile.Money=math.max(0,profile.Money+math.floor(delta))
+	PlayerData.PushClient(plr)
+end
+
+----------------------------------------------------------------
+-- SETTINGS
+----------------------------------------------------------------
+function PlayerData.SetSetting(plr,key,value)
+	local profile=PlayerData.Get(plr); if not profile then return end
+	profile.Settings=profile.Settings or {}; profile.Settings[key]=value
+	PlayerData.PushClient(plr)
+end
+
+----------------------------------------------------------------
+-- SKILLS
+----------------------------------------------------------------
+function PlayerData.HasSkill(plr,skillId)
+	local profile=PlayerData.Get(plr); return profile and profile.Skills[skillId]==true
+end
+
+function PlayerData.ApplySkillPurchase(plr,skillId,cost)
+	local profile=PlayerData.Get(plr)
+	if not profile then return false,"No profile" end
+	if profile.SkillPoints<cost then return false,"Not enough points" end
+	if profile.Skills[skillId] then return false,"Already owned" end
+
+	profile.SkillPoints-=cost
+	profile.Skills[skillId]=true
+	print("[PlayerData] Skill purchased:", skillId, "for", plr.Name)
+	PlayerData.PushClient(plr)
+	return true
+end
+
+----------------------------------------------------------------
+-- JOBS
+----------------------------------------------------------------
+function PlayerData.IncrementJobsCompleted(plr)
+	local profile=PlayerData.Get(plr); if not profile then return end
+	profile.JobsCompleted=(profile.JobsCompleted or 0)+1
+	PlayerData.PushClient(plr)
+end
+
+----------------------------------------------------------------
+-- EFFECTS AGGREGATION
+----------------------------------------------------------------
+function PlayerData.GetEffects(plr)
+	local profile = PlayerData.Get(plr)
+	if not profile then return {} end
+
+	-- ✅ Base effects (safe defaults)
+	local effects = {
+		-- Cleaning
+		CleaningSpeedMult = 1.0,   -- cleaning tick strength
+		CleaningRadius    = 1.0,   -- interaction range multiplier
+		CleaningXPMult    = 1.0,   -- NEW: XP multiplier for cleaning-related gains
+
+		-- Negotiation / payouts
+		NegotiationMult   = 1.0,
+
+		-- Other categories (placeholders you already use elsewhere)
+		DemoMultiBreak    = 1,
+		PlasterSpeedMult  = 1.0,
+		FitSpeedMult      = 1.0,
+		PlumbSpeedMult    = 1.0,
+
+		-- Painting
+		PaintSpeedMult    = 1.0,   -- paint progress per tick
+		PaintUsageMult    = 1.0,   -- < 1.0 means less paint consumed
+		NoPaintLoss       = false,
+		PaintingMultiWalls= 1,
+		PaintingXPMult    = 1.0,   -- NEW: XP multiplier for painting sections
+
+		-- Optional future
+		AutoCleanChance   = 0.0,
+	}
+
+	----------------------------------------------------------------
+	-- Pass 1: Aggregate numeric/boolean modifiers from unlocked skills
+	----------------------------------------------------------------
+	for _, skillList in pairs(Config.SkillTree) do
+		for _, node in ipairs(skillList) do
+			if profile.Skills[node.Id] then
+				-- Painting specifics (kept from your previous version)
+				if node.Id=="paint1" then
+					effects.NoPaintLoss=true
+				elseif node.Id=="paint2" then
+					effects.PaintUsageMult=math.min(effects.PaintUsageMult,0.8)
+				elseif node.Id=="paint3" then
+					effects.PaintUsageMult=math.min(effects.PaintUsageMult,0.6)
+				elseif node.Id=="paintF1" then
+					effects.PaintSpeedMult*=1.25
+				elseif node.Id=="paintF2" then
+					effects.PaintSpeedMult*=1.5
+				elseif node.Id=="paintF3" then
+					effects.PaintSpeedMult*=1.75
+				elseif node.Id=="paintM1" then
+					effects.PaintingMultiWalls=math.max(effects.PaintingMultiWalls,2)
+				elseif node.Id=="paintM2" then
+					effects.PaintingMultiWalls=math.max(effects.PaintingMultiWalls,3)
+				elseif node.Id=="paintM3" then
+					effects.PaintingMultiWalls=math.max(effects.PaintingMultiWalls,4)
+				end
+
+				-- Generic effect system (for other categories via node.Effects)
+				if node.Effects then
+					for k,v in pairs(node.Effects) do
+						if typeof(v)=="number" then
+							if k:find("Mult") then effects[k]*=v else effects[k]+=v end
+						else
+							effects[k]=v
+						end
+					end
+				end
+			end
+		end
+	end
+
+	return effects
+end
+
+----------------------------------------------------------------
+-- PROFILE API
+----------------------------------------------------------------
+function PlayerData.Get(plr) return _profiles[plr.UserId] end
+
+function PlayerData.PushClient(plr)
+	local evFolder = game.ReplicatedStorage:FindFirstChild("Remotes")
+	local ev = evFolder and evFolder:FindFirstChild("ClientData")
+	if not ev then
+		warn("[PlayerData] ClientData RemoteEvent missing!")
+		return
+	end
+
+	local data = PlayerData.Get(plr)
+	if not data then return end
+
+	-- ✅ Compute effects fresh and attach
+	data.Effects = PlayerData.GetEffects(plr)
+
+	--[[-- Debug
+	print("────────────── PUSHCLIENT DEBUG ──────────────")
+	print("Player:", plr.Name)
+	print("Skill Count:", (data.Skills and #table.clone(data.Skills)) or 0)
+	print("Skill List:"); for k in pairs(data.Skills or {}) do print("  ✔", k) end
+	print("Computed Effects:"); for k,v in pairs(data.Effects or {}) do print(" ", k, "=", v) end
+	print("─────────────────────────────────────────────")]]
+
+	-- ✅ Fire the full data (with Effects)
+	ev:FireClient(plr, data)
+end
+
+function PlayerData.MarkWiped(userId) _skipSave[userId]=true end
+
+----------------------------------------------------------------
+-- DATASTORE HELPERS
+----------------------------------------------------------------
+local function safeCall(fn,tries)
+	tries=tries or 4; local ok,res
+	for i=1,tries do ok,res=pcall(fn); if ok then return res end; task.wait(0.5*i) end
+	warn("DataStore failed after retries: ",res); return nil
+end
+
+----------------------------------------------------------------
+-- LIFECYCLE
+----------------------------------------------------------------
+Players.PlayerAdded:Connect(function(plr)
+	local key="u_"..plr.UserId
+	local data=safeCall(function() return PlayerData._store:GetAsync(key) end) or DEFAULT()
+
+	-- ✅ Ensure SkillXP is always populated
+	data.SkillXP=data.SkillXP or {}
+	for cat,defaults in pairs(buildDefaultSkillXP()) do
+		if type(data.SkillXP[cat])~="table" then
+			data.SkillXP[cat]={Level=1,XP=0}
+		else
+			data.SkillXP[cat].Level=tonumber(data.SkillXP[cat].Level) or 1
+			data.SkillXP[cat].XP=tonumber(data.SkillXP[cat].XP) or 0
+		end
+	end
+
+	_profiles[plr.UserId]=data
+
+	-- ✅ Recalculate effects before first push
+	data.Effects=PlayerData.GetEffects(plr)
+
+	-- ✅ leaderstats
+	local ls=Instance.new("Folder"); ls.Name="leaderstats"; ls.Parent=plr
+	local m=Instance.new("IntValue"); m.Name="Money"; m.Value=data.Money; m.Parent=ls
+	local lvl=Instance.new("IntValue"); lvl.Name="Level"; lvl.Value=data.Level; lvl.Parent=ls
+
+	-- ✅ Send updated data (with effects) to client
+	PlayerData.PushClient(plr)
+end)
+
+local function save(plr)
+	local prof=_profiles[plr.UserId]; if not prof then return end
+	local key="u_"..plr.UserId
+	if _skipSave[plr.UserId] then
+		safeCall(function() PlayerData._store:RemoveAsync(key) end)
+		_skipSave[plr.UserId]=nil
+		return
+	end
+	safeCall(function() PlayerData._store:SetAsync(key,prof) return true end)
+end
+
+Players.PlayerRemoving:Connect(save)
+game:BindToClose(function() for _,plr in ipairs(Players:GetPlayers()) do save(plr) end end)
+
+----------------------------------------------------------------
+-- PAINT DATA
+----------------------------------------------------------------
+function PlayerData.AdjustPaintUnits(plr,amount)
+	local profile=PlayerData.Get(plr); if not profile then return false end
+	profile.PaintUnits=math.max(0,(profile.PaintUnits or 0)+amount)
+	return true
+end
+
+----------------------------------------------------------------
+-- RETURN
+----------------------------------------------------------------
+return PlayerData

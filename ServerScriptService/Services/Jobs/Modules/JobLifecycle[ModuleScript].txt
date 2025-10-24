@@ -1,0 +1,299 @@
+-- JobLifecycle.lua
+-- Jobs V2.0.0 (Modular)
+-- Orchestrates Start / Finish / Cancel and owns per-player active job state
+
+local Players = game:GetService("Players")
+local Remotes = game:GetService("ReplicatedStorage"):WaitForChild("Remotes")
+
+local JobLifecycle = {}
+
+-- Injected services/modules
+local Config, PlayerData, JobProgress, SessionManager, PermissionService
+local Placement, Tasks, JobProgressEvent
+
+-- Runtime state (V1 carry-over)
+local active = {} -- [userId] = { JobIdx, Map, Zone, RoomData, Total, Cleaned }
+
+----------------------------------------------------------------
+-- INITs
+----------------------------------------------------------------
+function JobLifecycle:Init(services)
+	Config            = services.Config
+	PlayerData        = services.PlayerData
+	JobProgress       = services.JobProgress
+	SessionManager    = services.SessionManager
+	PermissionService = services.PermissionService
+	Placement         = services.Placement
+	Tasks             = services.Tasks
+	JobProgressEvent  = services.JobProgressEvent
+
+	-- Let task module call back into lifecycle for progress increments, etc.
+	if Tasks and Tasks.SetLifecycle then
+		Tasks:SetLifecycle(self)
+	end
+
+	-- Auto-clean on leave
+	Players.PlayerRemoving:Connect(function(plr)
+		self:_endJob(plr, "Leave")
+	end)
+
+	print("[JobLifecycle] Ready.")
+end
+
+----------------------------------------------------------------
+-- PUBLIC HELPERS (used by JobTasks)
+----------------------------------------------------------------
+function JobLifecycle:GetActiveJob(plr)
+	return active[plr.UserId]
+end
+
+function JobLifecycle:AddCleaned(plr, delta)
+	local data = active[plr.UserId]; if not data then return end
+	data.Cleaned = (data.Cleaned or 0) + (delta or 1)
+	-- keep HUD/Tracker in sync
+	JobProgress.FireClient(plr)
+end
+
+----------------------------------------------------------------
+-- START
+----------------------------------------------------------------
+function JobLifecycle:StartJob(plr, jobIndex)
+	if not plr or not jobIndex then return end
+	if active[plr.UserId] then return end
+
+	local job = Config.Jobs[jobIndex]; if not job then return end
+
+	local JobStarted = Remotes:FindFirstChild("JobStarted")
+	if JobStarted then
+		JobStarted:FireClient(plr)
+	end
+
+	-- Create map
+	local mapClone = Placement:CreateMap(job.MapName)
+	if not mapClone then
+		warn("Missing job map: "..tostring(job.MapName))
+		JobProgressEvent:FireClient(plr) -- ping HUD to refresh/no-op
+		return
+	end
+
+	-- Tag job root for permissions
+	local jobId = ("%s_%d"):format(plr.UserId, math.random(100000, 999999))
+	if PermissionService and PermissionService.TagJobRoot then
+		PermissionService.TagJobRoot(mapClone, plr.UserId, jobId)
+	end
+
+	-- Zone allocation + placement
+	local zone = Placement:GetFreeZone(mapClone, job.JobType)
+	if not zone then
+		Placement:CleanupMap(mapClone)
+		JobProgressEvent:FireClient(plr)
+		return
+	end
+	if not Placement:PlaceMapAtZone(mapClone, zone) then
+		Placement:CleanupMap(mapClone)
+		Placement:FreeZone(zone)
+		JobProgressEvent:FireClient(plr)
+		return
+	end
+
+	-- Randomization + targets
+	Placement:RandomizeRooms(mapClone)
+	local targets = Placement:CollectTargets(mapClone)
+	Placement:TagTargets(targets)
+
+	if #targets == 0 then
+		warn(("[Jobs] No targets found for job '%s' (map '%s'). Cleaning up.")
+			:format(job.Name, tostring(job.MapName)))
+		Placement:Cleanup(mapClone, zone)
+		JobProgressEvent:FireClient(plr, { Ended = true, Reason = "NoTasks" })
+		return
+	end
+
+	-- Session + per-room tracker
+	SessionManager.SetJob(plr, jobId, zone)
+	local roomData = Placement:BuildRoomData(mapClone)
+	JobProgress.Initialize(plr, roomData, job.Name)
+
+	-- Register active
+	active[plr.UserId] = {
+		JobIdx = jobIndex,
+		Map = mapClone,
+		Zone = zone,
+		RoomData = roomData,
+		Total = #targets,
+		Cleaned = 0,
+	}
+
+	-- Notify HUD/Tracker
+	JobProgress.FireClient(plr)
+end
+
+----------------------------------------------------------------
+-- FINISH (with early-finish penalty logic • Stable)
+----------------------------------------------------------------
+function JobLifecycle:FinishJob(plr)
+	local data = active[plr.UserId]
+	if not data then
+		warn(("[Jobs] %s tried to finish a job but has no active data."):format(plr.Name))
+		return
+	end
+
+	local job = Config.Jobs[data.JobIdx]
+	if not job then
+		warn("[Jobs] FinishJob: Invalid job index for " .. plr.Name)
+		return
+	end
+
+	local cleaned = data.Cleaned or 0
+	local total   = (data.Total and data.Total > 0) and data.Total or 1
+	local progress = math.clamp(cleaned / total, 0, 1)
+
+	-- Require minimum threshold (default 90%)
+	local threshold = Config.Economy.JobFinishThreshold or 0.9
+	if progress < threshold then
+		warn(("[Jobs] %s tried to finish too early (%.0f%% < %.0f%%)"):format(plr.Name, progress * 100, threshold * 100))
+		return
+	end
+
+	----------------------------------------------------------------
+	-- 💰 Calculate payout
+	----------------------------------------------------------------
+	local effects = PlayerData.GetEffects(plr)
+	local negotiation = effects.NegotiationMult or 1.0
+	local baseReward = (job.BaseReward or 0) * (job.DifficultyMult or 1.0) * negotiation
+
+	-- 2% deduction per 1% incomplete
+	local missing = 1 - progress
+	local penalty = math.clamp(missing * 2, 0, 1)
+	local payoutMultiplier = 1 - penalty
+	local payout = math.floor(baseReward * payoutMultiplier)
+
+	-- Perfect bonus
+	if progress >= 1 then
+		payout += (Config.Economy.JobFinishBonus100 or 0)
+	end
+
+	----------------------------------------------------------------
+	-- 🧹 Cleanup + Rewards
+	----------------------------------------------------------------
+	Placement:Cleanup(data.Map, data.Zone)
+
+	-- ✅ Clear from active jobs *after* cleanup to avoid reindexing issues
+	active[plr.UserId] = nil
+
+	-- ✅ Free session first (keeps player state consistent)
+	SessionManager.SetFree(plr)
+
+	-- ✅ Rewards
+	PlayerData.ModifyMoney(plr, payout)
+	PlayerData.AddXP(plr, Config.Economy.XPJobComplete)
+	PlayerData.IncrementJobsCompleted(plr)
+
+	----------------------------------------------------------------
+	-- 🔔 Notify client BEFORE JobProgress.Clear
+	----------------------------------------------------------------
+	local JobProgressEvent = Remotes:FindFirstChild("JobProgress")
+	if JobProgressEvent then
+		JobProgressEvent:FireClient(plr, { Ended = true, Reason = "Complete" })
+	end
+
+	local FinishJobEvent = Remotes:FindFirstChild("FinishJob")
+	if FinishJobEvent then
+		FinishJobEvent:FireClient(plr, { Name = job.Name, Reason = "Complete" })
+	end
+
+	-- ✅ Now clear server-side JobProgress data safely
+	JobProgress.Clear(plr)
+end
+
+----------------------------------------------------------------
+-- CANCEL
+----------------------------------------------------------------
+function JobLifecycle:CancelJob(plr)
+	-- 🧭 Look up the current job from PlayerData or SessionManager
+	local activeJob
+	if PlayerData and PlayerData.Get then
+		local prof = PlayerData.Get(plr)
+		activeJob = prof and prof.ActiveJob
+	end
+	if not activeJob and SessionManager and SessionManager.GetActiveJob then
+		activeJob = SessionManager.GetActiveJob(plr)
+	end
+
+	-- 🔔 Notify Mail
+	local Remotes = game:GetService("ReplicatedStorage"):WaitForChild("Remotes")
+	local CancelJobEvent = Remotes:FindFirstChild("CancelJob")
+	if CancelJobEvent then
+		CancelJobEvent:FireClient(plr, {
+			Name = (activeJob and activeJob.Name) or "Job",
+			Reason = "Cancelled"
+		})
+	end
+
+	-- ✅ Cleanup
+	self:_endJob(plr)
+end
+
+
+----------------------------------------------------------------
+-- INTERNAL: end cleanup
+----------------------------------------------------------------
+function JobLifecycle:_endJob(plr, reason)
+	local data = active[plr.UserId]; if not data then return end
+
+	-- World/zone cleanup
+	Placement:Cleanup(data.Map, data.Zone)
+	active[plr.UserId] = nil
+
+	-- Free their session + clear tracker
+	SessionManager.SetFree(plr)
+	JobProgress.Clear(plr)
+
+	-- Notify both Jobs app & HUD (they both listen)
+	JobProgressEvent:FireClient(plr, { Ended = true, Reason = reason })
+end
+
+----------------------------------------------------------------
+-- ADMIN COMMAND HELPERS
+----------------------------------------------------------------
+
+-- ADMIN HELPERS (server-only; callable from AdminModule)
+
+function JobLifecycle:ListActive()
+	local out = {}
+	local Players = game:GetService("Players")
+	for uid, data in pairs(active) do
+		local name = ("#%d"):format(uid)
+		local ok, n = pcall(function() return Players:GetNameFromUserIdAsync(uid) end)
+		if ok and n then name = n end
+		table.insert(out, {
+			UserId  = uid,
+			Name    = name,
+			JobIdx  = data.JobIdx,
+			Map     = data.Map and data.Map.Name or nil,
+			Zone    = data.Zone and data.Zone.Name or nil,
+			Cleaned = data.Cleaned,
+			Total   = data.Total,
+		})
+	end
+	table.sort(out, function(a,b) return a.UserId < b.UserId end)
+	return out
+end
+
+function JobLifecycle:EndJobFor(userId, reason)
+	local Players = game:GetService("Players")
+	local plr = Players:GetPlayerByUserId(userId)
+	if not plr then return false, "player not found" end
+	self:_endJob(plr, reason or "Admin")
+	return true, "ended"
+end
+
+function JobLifecycle:GetActiveZonesSet()
+	local set = {}
+	for _, data in pairs(active) do
+		if data.Zone then set[data.Zone] = true end
+		return set
+		end
+end
+
+return JobLifecycle

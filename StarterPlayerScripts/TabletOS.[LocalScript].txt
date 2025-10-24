@@ -1,0 +1,587 @@
+-- TabletOS V1.5.0 (Landscape • Persistent Wallpaper • Top/Bottom Docks • No Header)
+-- • Bevel only on outer surround; inner UI squared
+-- • Left power + right speaker (decor), offset between surround + screen
+-- • App layer sits between top/bottom docks; wallpaper always visible
+-- • Full scaling; Theme passed to apps; JobTracker unified listener
+
+local Players=game:GetService("Players")
+local ReplicatedStorage=game:GetService("ReplicatedStorage")
+local UserInputService=game:GetService("UserInputService")
+local TweenService=game:GetService("TweenService")
+
+local plr=Players.LocalPlayer
+local Remotes=ReplicatedStorage:WaitForChild("Remotes")
+local RequestJobs=Remotes:WaitForChild("RequestJobs")
+local StartJob=Remotes:WaitForChild("StartJob")
+local FinishJob=Remotes:WaitForChild("FinishJob")
+local JobProgress=Remotes:WaitForChild("JobProgress")
+local ClientData=Remotes:WaitForChild("ClientData")
+local BuySkill=Remotes:WaitForChild("BuySkill")
+local JobStarted = Remotes:WaitForChild("JobStarted")
+
+-- 🎨 THEME (fields apps expect)
+local Theme={
+	Background=Color3.fromRGB(25,25,25),  -- screen bg
+	Bezel=Color3.fromRGB(12,12,12),       -- outer surround
+	BezelStroke=Color3.fromRGB(60,60,60), -- thin lines on widgets
+	Glass=Color3.fromRGB(45,45,45),       -- translucent panel color
+	Button=Color3.fromRGB(55,55,55),      -- buttons/pills
+	Text=Color3.fromRGB(230,230,230),
+	Accent=Color3.fromRGB(0,180,255),
+	Success=Color3.fromRGB(0,200,0),
+	Warning=Color3.fromRGB(255,80,80)
+}
+Theme._onChanged = Instance.new("BindableEvent")
+
+-- 🧭 Tweens
+local openTweenInfo=TweenInfo.new(0.35,Enum.EasingStyle.Quad,Enum.EasingDirection.Out)
+local closeTweenInfo=TweenInfo.new(0.25,Enum.EasingStyle.Quad,Enum.EasingDirection.In)
+
+-- 🪟 ROOT
+local gui=Instance.new("ScreenGui"); gui.Name="TabletUI"; gui.ResetOnSpawn=false; gui.IgnoreGuiInset=true; gui.Parent=plr:WaitForChild("PlayerGui")
+
+-- 📏 SCALE (global, responsive)
+local scaler=Instance.new("UIScale",gui)
+local function updateScale() local v=workspace.CurrentCamera.ViewportSize.Y scaler.Scale=math.clamp(v/1080,0.65,1.15) end
+workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale); updateScale()
+
+-- 💻 TABLET SURROUND (bevelled)
+local surround=Instance.new("Frame",gui)
+surround.Name="Surround"; surround.Size=UDim2.new(0,1420,0,860); surround.Position=UDim2.fromScale(0.5,0.5); surround.AnchorPoint=Vector2.new(0.5,0.5)
+surround.BackgroundColor3=Theme.Bezel; surround.BorderSizePixel=0; surround.Visible=false
+local surroundCorner=Instance.new("UICorner",surround); surroundCorner.CornerRadius=UDim.new(0,55)
+local surroundStroke=Instance.new("UIStroke",surround); surroundStroke.Thickness=5; surroundStroke.Color=Color3.fromRGB(45,45,45)
+
+-- 🖥️ SCREEN (squared)
+local tablet=Instance.new("Frame",surround)
+tablet.Name="Screen"; tablet.Size=UDim2.new(0,1300,0,820); tablet.Position=UDim2.fromScale(0.5,0.5); tablet.AnchorPoint=Vector2.new(0.5,0.5)
+tablet.BackgroundColor3=Theme.Background; tablet.BorderSizePixel=0
+
+-- 🎛️ Decorative hardware: power (left) + speaker (right)
+local hwInset = 22  -- distance from outer bezel edge inward
+local speakerHeight = 180  -- vertical length
+local speakerWidth = 10    -- slim thickness
+
+----------------------------------------------------------------
+-- 🧩 Profile Fetch Helper (reliable RequestProfile)
+----------------------------------------------------------------
+local RequestProfile = Remotes:WaitForChild("RequestProfile")
+
+local function getProfile()
+	for i = 1, 10 do
+		local ok, profile = pcall(function()
+			return RequestProfile:InvokeServer()
+		end)
+		if ok and profile and profile.Settings then
+			return profile
+		end
+		task.wait(0.5) -- retry every half second (max 5 seconds)
+	end
+	warn("[TabletOS] ⚠️ Failed to fetch profile after retries.")
+	return nil
+end
+
+-- 🔌 Power Button (Left)
+local power = Instance.new("Frame", surround)
+power.Name = "PowerBtn"
+power.Size = UDim2.new(0, 18, 0, 56)
+power.Position = UDim2.new(0, hwInset, 0.5, -28)
+power.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+power.BorderSizePixel = 0
+Instance.new("UICorner", power).CornerRadius = UDim.new(0, 6)
+local powerStroke = Instance.new("UIStroke", power)
+powerStroke.Thickness = 1
+powerStroke.Color = Color3.fromRGB(70, 70, 70)
+
+-- 🔊 Speaker Vent (Right, vertical)
+local speaker = Instance.new("Frame", surround)
+speaker.Name = "Speaker"
+speaker.Size = UDim2.new(0, speakerWidth, 0, speakerHeight)
+speaker.Position = UDim2.new(1, -(hwInset + speakerWidth), 0.5, -(speakerHeight / 2))
+speaker.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+speaker.BorderSizePixel = 0
+Instance.new("UICorner", speaker).CornerRadius = UDim.new(0, 4)
+local speakerStroke = Instance.new("UIStroke", speaker)
+speakerStroke.Thickness = 1
+speakerStroke.Color = Color3.fromRGB(70, 70, 70)
+
+-- perforations along vertical length
+for i = 1, 9 do
+	local dot = Instance.new("Frame", speaker)
+	dot.Size = UDim2.new(0, 2, 0, 8)
+	dot.Position = UDim2.new(0.5, -1, (i - 0.5) / 9, -4)
+	dot.BackgroundColor3 = Color3.fromRGB(55, 55, 55)
+	dot.BorderSizePixel = 0
+end
+
+-- 🧱 Docks (top & bottom) – squared panels that never hide
+local function makeDock(yTop)
+	local dock = Instance.new("Frame", tablet)
+	dock.Size = UDim2.new(1, 0, 0, 68) -- ↑ increased from 52 → 68
+	dock.Position = yTop and UDim2.new(0, 0, 0, 0) or UDim2.new(0, 0, 1, -68)
+	dock.BackgroundColor3 = Theme.Glass
+	dock.BackgroundTransparency = 0.35
+	dock.BorderSizePixel = 0
+	dock.ZIndex = 4
+
+	local stroke = Instance.new("UIStroke", dock)
+	stroke.Thickness = 1
+	stroke.Color = Theme.BezelStroke
+
+	local layout = Instance.new("UIListLayout", dock)
+	layout.FillDirection = Enum.FillDirection.Horizontal
+	layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	layout.VerticalAlignment = Enum.VerticalAlignment.Center
+	layout.Padding = UDim.new(0, 8) -- slightly more spacing
+
+	local pad = Instance.new("UIPadding", dock)
+	pad.PaddingLeft = UDim.new(0, 8)
+	pad.PaddingRight = UDim.new(0, 8)
+
+	return dock
+end
+local topDock=makeDock(true); local bottomDock=makeDock(false)
+
+-- 🪟 App layer (between docks, transparent so wallpaper shows)
+local appLayer=Instance.new("Frame",tablet)
+appLayer.Name="AppLayer"
+appLayer.Size = UDim2.new(1, 0, 1, -(68 + 68)) -- new dock heights
+appLayer.Position = UDim2.new(0, 0, 0, 68); appLayer.BackgroundTransparency=1; appLayer.BorderSizePixel=0; appLayer.ClipsDescendants=true; appLayer.ZIndex=3
+
+----------------------------------------------------------------
+-- 📱 On-screen open button (bottom-right)
+----------------------------------------------------------------
+local opener = Instance.new("TextButton")
+opener.Name = "OpenTablet"
+opener.Text = "📱"
+opener.Font = Enum.Font.SourceSansBold
+opener.TextSize = 22
+opener.Size = UDim2.fromOffset(50, 50)
+opener.Position = UDim2.new(1, -70, 1, -70)
+opener.AnchorPoint = Vector2.new(1, 1)
+opener.BackgroundColor3 = Theme.Button
+opener.TextColor3 = Theme.Text
+opener.AutoButtonColor = true
+opener.Parent = gui
+
+local oc = Instance.new("UICorner", opener)
+oc.CornerRadius = UDim.new(1, 0)
+
+local os = Instance.new("UIStroke", opener)
+os.Color = Theme.BezelStroke
+os.Thickness = 2
+os.Transparency = 0.35
+
+-- tiny bounce (self-contained)
+do
+	local scale = Instance.new("UIScale")
+	scale.Parent = opener
+	local over = TweenService:Create(scale, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {Scale = 1.08})
+	local out  = TweenService:Create(scale, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {Scale = 1.00})
+	local press= TweenService:Create(scale, TweenInfo.new(0.10, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {Scale = 0.94})
+	opener.MouseEnter:Connect(function() over:Play() end)
+	opener.MouseLeave:Connect(function() out:Play() end)
+	opener.MouseButton1Down:Connect(function() press:Play() end)
+	opener.MouseButton1Up:Connect(function() over:Play() end)
+end
+
+
+----------------------------------------------------------------
+-- 🌈 applyTheme (fade + auto-theming for all tagged UI)
+----------------------------------------------------------------
+local function applyTheme(newTheme)
+	-- 🎨 Named palettes
+	if typeof(newTheme) == "string" then
+		local t = string.lower(newTheme)
+		if t == "blue" then
+			newTheme = {
+				Background = Color3.fromRGB(20,40,80),
+				Glass = Color3.fromRGB(50,80,140),
+				Button = Color3.fromRGB(70,110,180),
+				Text = Color3.fromRGB(235,235,255),
+				BezelStroke = Color3.fromRGB(80,100,160),
+			}
+		elseif t == "white" then
+			newTheme = {
+				Background = Color3.fromRGB(240,240,240),
+				Glass = Color3.fromRGB(220,220,220),
+				Button = Color3.fromRGB(200,200,200),
+				Text = Color3.fromRGB(30,30,30),
+				BezelStroke = Color3.fromRGB(160,160,160),
+			}
+		elseif t == "black" then
+			newTheme = {
+				Background = Color3.fromRGB(25,25,25),
+				Glass = Color3.fromRGB(45,45,45),
+				Button = Color3.fromRGB(55,55,55),
+				Text = Color3.fromRGB(230,230,230),
+				BezelStroke = Color3.fromRGB(80,80,80),
+			}
+		elseif t == "red" then
+			newTheme = {
+				Background = Color3.fromRGB(80,20,20),
+				Glass = Color3.fromRGB(120,40,40),
+				Button = Color3.fromRGB(150,60,60),
+				Text = Color3.fromRGB(255,235,235),
+				BezelStroke = Color3.fromRGB(200,90,90),
+			}
+		else
+			warn("[TabletOS] Unknown theme name:", newTheme)
+			return
+		end
+	end
+
+	-- 🧱 Merge palette
+	for k,v in pairs(newTheme) do
+		if Theme[k] ~= nil then Theme[k] = v end
+	end
+
+	-- ⏳ Fade tween helper
+	local fade = TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+	local function tweenColor(obj, prop, col)
+		if obj and obj[prop] ~= nil then
+			TweenService:Create(obj, fade, {[prop] = col}):Play()
+		end
+	end
+
+	-- 🪟 Tablet shell (keep bezel black!)
+	tweenColor(tablet, "BackgroundColor3", Theme.Background)
+
+	-- ⚫ Lock surround & outline to black regardless of theme
+	tweenColor(surround, "BackgroundColor3", Color3.fromRGB(10,10,10))
+	tweenColor(surroundStroke, "Color", Color3.fromRGB(45,45,45))
+
+	-- 🧱 Docks
+	for _,dock in ipairs({topDock, bottomDock}) do
+		tweenColor(dock, "BackgroundColor3", Theme.Glass)
+		local s = dock:FindFirstChildOfClass("UIStroke")
+		if s then tweenColor(s, "Color", Theme.BezelStroke) end
+	end
+
+	-- 🔘 App buttons
+	for _,dock in ipairs({topDock, bottomDock}) do
+		for _,child in ipairs(dock:GetChildren()) do
+			if child:IsA("TextButton") then
+				tweenColor(child, "BackgroundColor3", Theme.Button)
+				local stroke = child:FindFirstChildOfClass("UIStroke")
+				if stroke then tweenColor(stroke, "Color", Theme.BezelStroke) end
+				for _,icon in ipairs(child:GetChildren()) do
+					if icon:IsA("ImageLabel") then
+						tweenColor(icon, "ImageColor3", Theme.Text)
+					end
+				end
+			end
+		end
+	end
+
+	-- 📄 App pages & descendants
+	for _,page in ipairs(appLayer:GetChildren()) do
+		if page:IsA("Frame") then
+			tweenColor(page, "BackgroundColor3", Theme.Background)
+			local s = page:FindFirstChildOfClass("UIStroke")
+			if s then tweenColor(s, "Color", Theme.BezelStroke) end
+			for _,desc in ipairs(page:GetDescendants()) do
+				if desc:IsA("TextLabel") or desc:IsA("TextButton") then
+					tweenColor(desc, "TextColor3", Theme.Text)
+				elseif desc:IsA("Frame") and desc:GetAttribute("ThemedCard") then
+					tweenColor(desc, "BackgroundColor3", Theme.Button)
+				elseif desc:IsA("UIStroke") then
+					tweenColor(desc, "Color", Theme.BezelStroke)
+				elseif desc:IsA("ImageLabel") and not desc:IsDescendantOf(topDock) and not desc:IsDescendantOf(bottomDock) then
+					tweenColor(desc, "ImageColor3", Theme.Text)
+				end
+			end
+		end
+	end
+
+	-- 🌍 Global auto-tagged widgets (Skills/Stats/Jobs/Settings)
+	for _,desc in ipairs(gui:GetDescendants()) do
+		if desc:IsA("TextButton") and desc:GetAttribute("ThemedBtn") then
+			tweenColor(desc, "BackgroundColor3", Theme.Button)
+			tweenColor(desc, "TextColor3", Theme.Text)
+			local s = desc:FindFirstChildOfClass("UIStroke")
+			if s then tweenColor(s, "Color", Theme.BezelStroke) end
+		elseif desc:IsA("UIStroke") and desc:GetAttribute("ThemedStroke") then
+			tweenColor(desc, "Color", Theme.BezelStroke)
+		end
+	end
+
+	if Theme._onChanged then
+		Theme._onChanged:Fire(Theme)
+	end
+end
+
+-- 🔘 App button helper (larger icon + text) [V1.6.3 visual polish]
+local function makeAppButton(name, iconId)
+	local btn = Instance.new("TextButton")
+	btn.Text = ""
+	btn.AutoButtonColor = true
+	btn.BorderSizePixel = 0
+	btn.BackgroundColor3 = Theme.Button
+	btn.ZIndex = 5
+	btn.Size = UDim2.new(0, 220, 0, 68) -- slightly wider/taller
+
+	local st = Instance.new("UIStroke", btn)
+	st.Thickness = 2
+	st.Color = Theme.BezelStroke
+
+	-- 🖼️ Icon (left, bigger)
+	local icon = Instance.new("ImageLabel", btn)
+	icon.BackgroundTransparency = 1
+	icon.Image = "rbxassetid://" .. iconId
+	icon.AnchorPoint = Vector2.new(0, 0.5)
+	icon.Position = UDim2.new(0, 16, 0.5, 0)
+	icon.Size = UDim2.new(0, 55, 0, 55)
+	icon.ZIndex = 6
+
+	-- 🏷️ Title (right of icon, slightly larger font)
+	local title = Instance.new("TextLabel", btn)
+	title.BackgroundTransparency = 1
+	title.AnchorPoint = Vector2.new(0, 0.5)
+	title.Position = UDim2.new(0, 70, 0.5, 0)
+	title.Size = UDim2.new(1, -80, 1, 0)
+	title.Text = name
+	title.Font = Enum.Font.SourceSansSemibold
+	title.TextSize = 25 -- consistent across all buttons
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.TextYAlignment = Enum.TextYAlignment.Center
+	title.TextColor3 = Theme.Text
+	title.ZIndex = 6
+
+	-- 🔹 Accent underline
+	local highlight = Instance.new("Frame", btn)
+	highlight.Name = "ActiveHighlight"
+	highlight.AnchorPoint = Vector2.new(0.5, 1)
+	highlight.Position = UDim2.new(0.5, 0, 1, -2)
+	highlight.Size = UDim2.new(0.8, 0, 0, 0)
+	highlight.BackgroundColor3 = Theme.Accent
+	highlight.BorderSizePixel = 0
+	highlight.ZIndex = 7
+
+	-- ✨ Hover fade polish
+	local over = TweenService:Create(title, TweenInfo.new(0.12), {TextTransparency = 0})
+	local out  = TweenService:Create(title, TweenInfo.new(0.12), {TextTransparency = 0.2})
+	btn.MouseEnter:Connect(function() over:Play() end)
+	btn.MouseLeave:Connect(function() out:Play() end)
+
+	return btn
+end
+
+-- 📱 App catalog (icons)
+local appDefs={
+	{Name="Mail",Icon="95249605955268"},
+	{Name="Jobs",Icon="138183565804340"},
+	{Name="Shop",Icon="114503595411890"},
+	{Name="Stats",Icon="131041953289726"},
+	{Name="Skills",Icon="92042572405136"},
+	{Name="Gallery",Icon="131226510807496"},
+	{Name="Contracts",Icon="110906327460716"},
+	{Name="Achievements",Icon="93066156395538"},
+	{Name="News",Icon="89780438673886"},
+	{Name="Maps",Icon="84212167551749"},
+	{Name="Gamepasses",Icon="100307271914945"},
+	{Name="DLC",Icon="96441207240312"},
+	{Name="Settings",Icon="75706088945679"},
+}
+
+-- split apps roughly in half for top/bottom
+local half=math.ceil(#appDefs/2)
+local topApps={}; for i=1,half do table.insert(topApps,appDefs[i]) end
+local bottomApps={}; for i=half+1,#appDefs do table.insert(bottomApps,appDefs[i]) end
+
+-- layout helper: make buttons fill equally across a dock
+local function populateDock(dock, defs)
+	local count=#defs; if count==0 then return {} end
+	local pages={}
+	for i,a in ipairs(defs) do
+		local btn=makeAppButton(a.Name,a.Icon)
+		-- equal width per button with small gutter (6px padding in layout)
+		btn.Size=UDim2.new(1/count, -(6*(count+1))/count, 1, -10)
+		btn.Parent=dock
+
+		-- app page (transparent window; keeps wallpaper visible)
+		local page=Instance.new("Frame",appLayer)
+		page.Name=a.Name.."Page"; page.Size=UDim2.new(1,-16,1,-16); page.Position=UDim2.new(0,8,0,8)
+		page.BackgroundColor3=Color3.fromRGB(20,20,20); page.BackgroundTransparency=1; page.BorderSizePixel=0; page.Visible=false; page.ZIndex=3
+		local pageStroke=Instance.new("UIStroke",page); pageStroke.Thickness=1; pageStroke.Color=Theme.BezelStroke
+		pages[a.Name]=page
+
+		btn.MouseButton1Click:Connect(function()
+			-- Hide all app pages
+			for _,p in ipairs(appLayer:GetChildren()) do
+				if p:IsA("Frame") then p.Visible=false end
+			end
+			page.Visible=true
+
+			-- remove highlights from all sibling buttons
+			for _,sibling in ipairs(dock:GetChildren()) do
+				local h = sibling:FindFirstChild("ActiveHighlight")
+				if h then TweenService:Create(h, TweenInfo.new(0.15), {Size = UDim2.new(0.8,0,0,0)}):Play() end
+			end
+			-- expand this one
+			local h = btn:FindFirstChild("ActiveHighlight")
+			if h then TweenService:Create(h, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+				{Size = UDim2.new(0.8,0,0,4)}):Play() end
+		end)
+
+		-- highlight underline (accent when active)
+		local highlight = Instance.new("Frame", btn)
+		highlight.Name = "ActiveHighlight"
+		highlight.AnchorPoint = Vector2.new(0.5, 1)
+		highlight.Position = UDim2.new(0.5, 0, 1, -2)
+		highlight.Size = UDim2.new(0.8, 0, 0, 0)
+		highlight.BackgroundColor3 = Theme.Accent
+		highlight.BorderSizePixel = 0
+		highlight.ZIndex = 7
+	end
+
+	return pages
+end
+
+local appPages={}
+local topPages=populateDock(topDock, topApps)
+local bottomPages=populateDock(bottomDock, bottomApps)
+for k,v in pairs(topPages) do appPages[k]=v end
+for k,v in pairs(bottomPages) do appPages[k]=v end
+
+-- 🧰 JobTracker (unified listener; no legacy header)
+local JobTrackerModule=ReplicatedStorage:WaitForChild("TabletOS"):WaitForChild("UI"):WaitForChild("JobTracker")
+local JobTracker=require(JobTrackerModule)
+JobProgress.OnClientEvent:Connect(function(data)
+	if typeof(data)~="table" then return end
+	if data.Ended or data.Error then JobTracker.Clear(); return end
+	JobTracker.Update(data)
+end)
+-- Initialize JobTracker once for player
+if JobTracker.Initialize then JobTracker.Initialize(plr) end
+
+-- ⚙️ Load modular apps (pass Theme)
+local Apps=ReplicatedStorage:WaitForChild("TabletOS"):WaitForChild("Apps")
+local function safeRequire(childName) local ok,mod=pcall(function() return require(Apps:WaitForChild(childName)) end); if ok then return mod end return nil end
+
+local Jobs=safeRequire("Jobs"); if Jobs and Jobs.Setup and appPages["Jobs"] then Jobs.Setup(appPages["Jobs"],Remotes,Theme) end
+local Skills=safeRequire("Skills"); if Skills and Skills.Setup and appPages["Skills"] then Skills.Setup(appPages["Skills"],Theme) end
+local Stats=safeRequire("Stats"); if Stats and Stats.Setup and appPages["Stats"] then Stats.Setup(appPages["Stats"],Theme) end
+local Settings=safeRequire("Settings"); if Settings and Settings.Setup and appPages["Settings"] then Settings.Setup(appPages["Settings"], Remotes, Theme, tablet, applyTheme) end
+local Shop=safeRequire("Shop"); if Shop and appPages["Shop"] then Shop(appPages["Shop"],Remotes,Theme) end
+local Gamepasses=safeRequire("Gamepasses"); if Gamepasses and appPages["Gamepasses"] then Gamepasses(appPages["Gamepasses"],Remotes,Theme) end
+local DLC=safeRequire("DLC"); if DLC and appPages["DLC"] then DLC(appPages["DLC"],Remotes,Theme) end
+local Achievements=safeRequire("Achievements"); if Achievements and Achievements.Setup and appPages["Achievements"] then Achievements.Setup(appPages["Achievements"],Theme) end
+local Mail=safeRequire("Mail"); if Mail and Mail.Setup and appPages["Mail"] then Mail.Setup(appPages["Mail"],Remotes ,Theme) end
+local Gallery=safeRequire("Gallery"); if Gallery and Gallery.Setup and appPages["Gallery"] then Gallery.Setup(appPages["Gallery"],Theme) end
+local Contracts=safeRequire("Contracts"); if Contracts and Contracts.Setup and appPages["Contracts"] then Contracts.Setup(appPages["Contracts"],Theme) end
+local News=safeRequire("News"); if News and News.Setup and appPages["News"] then News.Setup(appPages["News"],Theme) end
+local Maps=safeRequire("Maps"); if Maps and Maps.Setup and appPages["Maps"] then Maps.Setup(appPages["Maps"],Theme) end
+
+----------------------------------------------------------------
+-- 📡 Auto-open Tasks when a job starts
+----------------------------------------------------------------
+local JobStarted = Remotes:WaitForChild("JobStarted")
+
+JobStarted.OnClientEvent:Connect(function()
+	print("[TabletOS] Job started — opening Tasks app.")
+
+	-- Hide all other pages
+	for _, p in ipairs(appLayer:GetChildren()) do
+		if p:IsA("Frame") then
+			p.Visible = false
+		end
+	end
+
+	-- Find the Tasks page (formerly Jobs)
+	local tasksPage = appPages["Jobs"]
+	if tasksPage then
+		tasksPage.Visible = true
+	end
+
+	-- Optional: visually highlight the Jobs/Tasks button
+	for _, dock in ipairs({topDock, bottomDock}) do
+		for _, btn in ipairs(dock:GetChildren()) do
+			if btn:IsA("TextButton") then
+				local h = btn:FindFirstChild("ActiveHighlight")
+				if h then
+					local isTasks = btn:FindFirstChildWhichIsA("TextLabel") and btn.Text == "Jobs"
+					TweenService:Create(h, TweenInfo.new(0.15),
+						{Size = UDim2.new(0.8, 0, 0, isTasks and 4 or 0)}):Play()
+				end
+			end
+		end
+	end
+end)
+
+----------------------------------------------------------------
+-- 🎨 Load saved theme & wallpaper on startup
+----------------------------------------------------------------
+local profile = getProfile()
+if profile and profile.Settings then
+	if profile.Settings.Theme then
+		print("[TabletOS] Applying saved theme:", profile.Settings.Theme)
+		applyTheme(profile.Settings.Theme)
+	end
+end
+
+-- 🎚️ Settings from server (wallpaper/theme hooks)
+local initialSettingsApplied = false
+ClientData.OnClientEvent:Connect(function(data)
+	if not data or not data.Settings then return end
+
+	local settings = data.Settings
+	
+	-- Theme
+	if settings.Theme and settings.Theme ~= "" then
+		applyTheme(settings.Theme)
+	end
+
+	-- ✅ Apply once immediately when the first data arrives
+	if not initialSettingsApplied then
+		initialSettingsApplied = true
+	end
+end)
+
+----------------------------------------------------------------
+-- 🧭 Unified toggle (P key + on-screen button)  [V1.6.0 update]
+----------------------------------------------------------------
+local tabletVisible = false
+local animTime = 0.45
+local tabletTargetY = UDim2.fromScale(0.5, 0.5)
+
+local function toggleTablet()
+	if not tabletVisible then
+		-- 🟢 OPEN (slide in from top)
+		surround.Visible = true
+		surround.BackgroundTransparency = 1
+		surround.Position = UDim2.new(0.5, 0, -1, 0)
+		surround.Size = UDim2.new(0, 1420, 0, 860)
+		if opener then opener.Visible = false end
+		tabletVisible = true
+
+		local tween = TweenService:Create(
+			surround,
+			TweenInfo.new(animTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+			{Position = tabletTargetY, BackgroundTransparency = 0}
+		)
+		tween:Play()
+	else
+		-- 🔴 CLOSE (slide upward off screen)
+		tabletVisible = false
+		local tween = TweenService:Create(
+			surround,
+			TweenInfo.new(animTime, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+			{Position = UDim2.new(0.5, 0, -1, 0), BackgroundTransparency = 1}
+		)
+		tween:Play()
+		tween.Completed:Connect(function()
+			surround.Visible = false
+			if opener then opener.Visible = true end
+		end)
+	end
+end
+
+-- 🔑 Hotkey + button
+UserInputService.InputBegan:Connect(function(i,gpe)
+	if gpe then return end
+	if i.KeyCode == Enum.KeyCode.P then
+		toggleTablet()
+	end
+end)
+opener.MouseButton1Click:Connect(toggleTablet)
